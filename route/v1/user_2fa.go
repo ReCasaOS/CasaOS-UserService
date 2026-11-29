@@ -137,7 +137,8 @@ func PostUser2FASetup(ctx echo.Context) error {
 }
 
 // PostUser2FAEnable confirms the pending secret with a code and returns the
-// recovery codes, once.
+// recovery codes, once. The other sessions end with it; the token in the answer
+// is the one this session goes on with.
 func PostUser2FAEnable(ctx echo.Context) error {
 	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
 	if user.Id == 0 {
@@ -174,10 +175,17 @@ func PostUser2FAEnable(ctx echo.Context) error {
 		}
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
 	}
-	return ok(ctx, map[string][]string{"recovery_codes": plain})
+	data := map[string]interface{}{"recovery_codes": plain}
+	// 2FA is on and these codes are shown once: a pair that cannot be made costs this
+	// session its renewal, never the codes.
+	if token, err := newTokens(service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id))); err == nil {
+		data["token"] = token
+	}
+	return ok(ctx, data)
 }
 
-// PostUser2FADisable turns 2FA off after a current code or the password.
+// PostUser2FADisable turns 2FA off after a current code or the password. The other
+// sessions end with it; the answer is the one of a login, for this one to go on with.
 func PostUser2FADisable(ctx echo.Context) error {
 	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
 	if user.Id == 0 {
@@ -210,5 +218,39 @@ func PostUser2FADisable(ctx echo.Context) error {
 	if !service.MyService.User().DisableUserTOTP(user.Id, user.TotpSecret) {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
 	}
-	return ok(ctx, nil)
+	return goOn(ctx, user.Id)
+}
+
+// PostUserEndSessions signs the account out everywhere else. The password is asked, as for
+// a change of it: an access token alone must not become a new session that ends the owner's.
+func PostUserEndSessions(ctx echo.Context) error {
+	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
+	if user.Id == 0 {
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.USER_NOT_EXIST)
+	}
+	json := make(map[string]string)
+	ctx.Bind(&json)
+	if json["password"] == "" {
+		return fail(ctx, common_err.CLIENT_ERROR, common_err.INVALID_PARAMS)
+	}
+	if !userLimiter(user.Id).Allow() {
+		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
+	}
+	if !passwordMatches(user.Password, json["password"]) {
+		return fail(ctx, common_err.CLIENT_ERROR, common_err.PWD_INVALID_OLD)
+	}
+	if err := service.MyService.User().EndSessions(user.Id); err != nil {
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
+	}
+	return goOn(ctx, user.Id)
+}
+
+// goOn answers a session that just ended all the others, its own with them, with the pair
+// of the session the row is at now.
+func goOn(ctx echo.Context, id int) error {
+	user := service.MyService.User().GetUserAllInfoById(strconv.Itoa(id))
+	if user.Id == 0 { // gone since the change: no pair for an account that is not there
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.USER_NOT_EXIST)
+	}
+	return issueTokens(ctx, user)
 }

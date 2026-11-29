@@ -38,6 +38,8 @@ type UserService interface {
 	UpdateUser(m model.UserDBModel)
 	// UpdateUserPassword stores the hash and ends the sessions opened before (SessionVersion)
 	UpdateUserPassword(m model.UserDBModel) error
+	// EndSessions refuses every refresh token made before it
+	EndSessions(id int) error
 	// RefreshToken makes a refresh token of the session the row is at; SessionOf reads it back
 	RefreshToken(m model.UserDBModel) (string, error)
 	GetUserInfoById(id string) (m model.UserDBModel)
@@ -243,7 +245,9 @@ func (u *userService) UpdateUserTOTP(m model.UserDBModel) error {
 // enable requests released together exactly one wins and the recovery codes
 // it returned are the ones in the row; the loser updates nothing.
 func (u *userService) EnableUserTOTP(id int, secret string, step int64, hashes []string) bool {
-	return changedOne("enable", u.db.Model(&model.UserDBModel{Id: id}).Select("totp_enabled", "totp_last_step", "recovery_codes").Where("totp_enabled = ? AND totp_secret = ?", false, secret).Updates(&model.UserDBModel{TotpEnabled: true, TotpLastStep: step, RecoveryCodes: hashes}))
+	return u.changedEndingSessions("enable", id, func(tx *gorm.DB) *gorm.DB {
+		return tx.Model(&model.UserDBModel{Id: id}).Select("totp_enabled", "totp_last_step", "recovery_codes").Where("totp_enabled = ? AND totp_secret = ?", false, secret).Updates(&model.UserDBModel{TotpEnabled: true, TotpLastStep: step, RecoveryCodes: hashes})
+	})
 }
 
 // ReplacePasswordHash swaps a stored hash for another hash of the same password
@@ -276,7 +280,34 @@ func (u *userService) SetPendingTOTP(id int, secret string) bool {
 // against: a disable that verified against one enrolment cannot turn off a
 // later one.
 func (u *userService) DisableUserTOTP(id int, secret string) bool {
-	return changedOne("disable", u.db.Model(&model.UserDBModel{Id: id}).Select("totp_secret", "totp_enabled", "totp_last_step", "recovery_codes").Where("totp_enabled = ? AND totp_secret = ?", true, secret).Updates(&model.UserDBModel{}))
+	return u.changedEndingSessions("disable", id, func(tx *gorm.DB) *gorm.DB {
+		return tx.Model(&model.UserDBModel{Id: id}).Select("totp_secret", "totp_enabled", "totp_last_step", "recovery_codes").Where("totp_enabled = ? AND totp_secret = ?", true, secret).Updates(&model.UserDBModel{})
+	})
+}
+
+// changedEndingSessions is changedOne for a change of the second factor: the sessions opened
+// before it end with it, in the same transaction, so neither happens without the other.
+func (u *userService) changedEndingSessions(what string, id int, change func(tx *gorm.DB) *gorm.DB) bool {
+	changed := false
+	err := u.db.Transaction(func(tx *gorm.DB) error {
+		if changed = changedOne(what, change(tx)); !changed {
+			return nil
+		}
+		return endSessions(tx, id)
+	})
+	if err != nil {
+		logger.Error("2fa: "+what+" failed", zap.Error(err))
+		return false
+	}
+	return changed
+}
+
+func endSessions(db *gorm.DB, id int) error {
+	return db.Model(&model.UserDBModel{Id: id}).Update("session_version", gorm.Expr("session_version + 1")).Error
+}
+
+func (u *userService) EndSessions(id int) error {
+	return endSessions(u.db, id)
 }
 
 // changedOne reports whether the statement updated exactly one row. A failing

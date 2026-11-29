@@ -174,3 +174,61 @@ func TestSavingAProfileDoesNotBringEndedSessionsBack(t *testing.T) {
 		t.Fatalf("an ended session, after the profile was saved from an older read: %d, want 401", status)
 	}
 }
+
+// A second factor turned on or off ends every other session: whoever was signed in before it
+// signs in again, with the factor as it is now. The browser that did it goes on with the pair
+// the answer hands back.
+func TestTurningTwoFactorOnOrOffEndsTheOtherSessions(t *testing.T) {
+	users, c := newRig(t)
+	const password = "correct horse"
+	users.CreateUser(model2.UserDBModel{Username: "admin", Password: encryption.HashPassword(password), Role: "admin"})
+	login := map[string]string{"username": "admin", "password": password}
+
+	access, before := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", login))
+	setup := c.expect(200, 200, "POST", "/v1/users/2fa/setup", access, map[string]string{"password": password})
+	secret, _ := setup["secret"].(string)
+	enabled := c.expect(200, 200, "POST", "/v1/users/2fa/enable", access, map[string]string{"code": codeAt(t, secret, time.Now())})
+	if codes, _ := enabled["recovery_codes"].([]interface{}); len(codes) != 8 {
+		t.Fatalf("the recovery codes are still given: %v", enabled)
+	}
+	_, mine := tokens(t, enabled)
+	if status, _ := refreshStatus(c, before); status != http.StatusUnauthorized {
+		t.Errorf("a session of before 2FA was on: %d, want 401", status)
+	}
+	if status, _ := refreshStatus(c, mine); status != http.StatusOK {
+		t.Fatalf("the session that turned 2FA on: %d, want 200", status)
+	}
+
+	_, kept := tokens(t, c.expect(200, 200, "POST", "/v1/users/2fa/disable", access, map[string]string{"password": password}))
+	if status, _ := refreshStatus(c, mine); status != http.StatusUnauthorized {
+		t.Errorf("a session of before 2FA was off: %d, want 401", status)
+	}
+	if status, _ := refreshStatus(c, kept); status != http.StatusOK {
+		t.Fatalf("the session that turned 2FA off: %d, want 200", status)
+	}
+}
+
+// "Sign out everywhere": the password is asked, so that a borrowed access token cannot turn
+// its three hours into a session of its own while ending the owner's.
+func TestSigningOutEverywhereElse(t *testing.T) {
+	users, c := newRig(t)
+	const password = "correct horse"
+	users.CreateUser(model2.UserDBModel{Username: "admin", Password: encryption.HashPassword(password), Role: "admin"})
+	login := map[string]string{"username": "admin", "password": password}
+	_, other := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", login))
+	access, _ := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", login))
+
+	c.expect(400, 4000, "POST", "/v1/users/current/sessions/end", access, nil)
+	c.expect(400, 10003, "POST", "/v1/users/current/sessions/end", access, map[string]string{"password": "wrong"})
+	if status, _ := refreshStatus(c, other); status != http.StatusOK {
+		t.Fatalf("nothing ends without the password: %d, want 200", status)
+	}
+
+	_, mine := tokens(t, c.expect(200, 200, "POST", "/v1/users/current/sessions/end", access, map[string]string{"password": password}))
+	if status, _ := refreshStatus(c, other); status != http.StatusUnauthorized {
+		t.Errorf("the other session: %d, want 401", status)
+	}
+	if status, _ := refreshStatus(c, mine); status != http.StatusOK {
+		t.Errorf("the session that asked: %d, want 200", status)
+	}
+}

@@ -76,6 +76,7 @@ func InitRouter() http.Handler {
 		v1UsersGroup.GET("/current", v1.GetUserInfo)
 		v1UsersGroup.PUT("/current", v1.PutUserInfo)
 		v1UsersGroup.PUT("/current/password", v1.PutUserPassword)
+		v1UsersGroup.POST("/current/sessions/end", v1.PostUserEndSessions)
 
 		v1UsersGroup.POST("/2fa/setup", v1.PostUser2FASetup)
 		v1UsersGroup.POST("/2fa/enable", v1.PostUser2FAEnable)
