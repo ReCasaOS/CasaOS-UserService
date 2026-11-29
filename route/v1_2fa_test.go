@@ -501,3 +501,21 @@ func TestSetupAndDisableAreConditional(t *testing.T) {
 	tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "erin", "password": password}))
 	c.expect(400, 10017, "POST", "/v1/users/2fa/enable", access, map[string]string{"code": codeAt(t, third, time.Now())})
 }
+
+// The password change checks a password, so it has a budget as the other checks do. Its own:
+// spending it leaves the second factor and the sign-out everywhere theirs.
+func TestThePasswordChangeHasABudgetOfItsOwn(t *testing.T) {
+	users, c := newRig(t)
+	v1.UserLimit = rate.Every(time.Minute / 5)
+	const password = "correct horse"
+	users.CreateUser(model2.UserDBModel{Username: "admin", Password: encryption.HashPassword(password), Role: "admin"})
+	access, _ := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": password}))
+
+	for i := 0; i < 5; i++ {
+		c.expect(400, 10003, "PUT", "/v1/users/current/password", access, map[string]string{"old_password": "wrong", "password": "battery staple"})
+	}
+	c.expect(429, 10012, "PUT", "/v1/users/current/password", access, map[string]string{"old_password": password, "password": "battery staple"})
+	c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": password}) // nothing changed
+
+	c.expect(200, 200, "POST", "/v1/users/current/sessions/end", access, map[string]string{"password": password})
+}
