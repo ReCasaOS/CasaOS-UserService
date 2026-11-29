@@ -14,6 +14,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/ReCasaOS/CasaOS-UserService/service"
+	model2 "github.com/ReCasaOS/CasaOS-UserService/service/model"
 )
 
 // Per-user limiter for second-factor and password checks: burst 5, refill
@@ -137,7 +138,8 @@ func PostUser2FASetup(ctx echo.Context) error {
 }
 
 // PostUser2FAEnable confirms the pending secret with a code and returns the
-// recovery codes, once.
+// recovery codes, once. The other sessions end with it; the token in the answer
+// is the one this session goes on with.
 func PostUser2FAEnable(ctx echo.Context) error {
 	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
 	if user.Id == 0 {
@@ -174,10 +176,18 @@ func PostUser2FAEnable(ctx echo.Context) error {
 		}
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
 	}
-	return ok(ctx, map[string][]string{"recovery_codes": plain})
+	data := map[string]interface{}{"recovery_codes": plain}
+	// 2FA is on and these codes are shown once: a pair that cannot be made costs this
+	// session its renewal, never the codes.
+	user.SessionVersion++ // see goOn
+	if token, err := newTokens(user); err == nil {
+		data["token"] = token
+	}
+	return ok(ctx, data)
 }
 
-// PostUser2FADisable turns 2FA off after a current code or the password.
+// PostUser2FADisable turns 2FA off after a current code or the password. The other
+// sessions end with it; the answer is the one of a login, for this one to go on with.
 func PostUser2FADisable(ctx echo.Context) error {
 	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
 	if user.Id == 0 {
@@ -210,5 +220,39 @@ func PostUser2FADisable(ctx echo.Context) error {
 	if !service.MyService.User().DisableUserTOTP(user.Id, user.TotpSecret) {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
 	}
-	return ok(ctx, nil)
+	user.TotpEnabled = false
+	return goOn(ctx, user)
+}
+
+// PostUserEndSessions signs the account out everywhere else. The password is asked, as for
+// a change of it: an access token alone must not become a new session that ends the owner's.
+func PostUserEndSessions(ctx echo.Context) error {
+	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
+	if user.Id == 0 {
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.USER_NOT_EXIST)
+	}
+	json := make(map[string]string)
+	ctx.Bind(&json)
+	if json["password"] == "" {
+		return fail(ctx, common_err.CLIENT_ERROR, common_err.INVALID_PARAMS)
+	}
+	if !userLimiter(user.Id).Allow() {
+		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
+	}
+	if !passwordMatches(user.Password, json["password"]) {
+		return fail(ctx, common_err.CLIENT_ERROR, common_err.PWD_INVALID_OLD)
+	}
+	if err := service.MyService.User().EndSessions(user.Id); err != nil {
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
+	}
+	return goOn(ctx, user)
+}
+
+// goOn answers a session that just ended all the others, its own with them, with the pair
+// of the session that follows the one of the row as it was read before. The row is not read
+// again: if something else ended the sessions in between, a password change above all, the
+// pair made here is already ended and the refresh refuses it.
+func goOn(ctx echo.Context, user model2.UserDBModel) error {
+	user.SessionVersion++
+	return issueTokens(ctx, user)
 }

@@ -479,12 +479,7 @@ func PutUserPassword(ctx echo.Context) error {
 	}
 	// The change ended every session of the account, this one with them: it goes on with the
 	// pair made here, of the session the row is at now. The body is the one of a login.
-	user = service.MyService.User().GetUserAllInfoById(id)
-	if user.Id == 0 { // gone since the change: no pair for an account that is not there
-		return ctx.JSON(common_err.SERVICE_ERROR,
-			model.Result{Success: common_err.USER_NOT_EXIST, Message: common_err.GetMsg(common_err.USER_NOT_EXIST)})
-	}
-	return issueTokens(ctx, user)
+	return goOn(ctx, user)
 }
 
 // @Summary edit user nick
