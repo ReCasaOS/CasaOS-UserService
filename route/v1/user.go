@@ -470,6 +470,12 @@ func PutUserPassword(ctx echo.Context) error {
 		return ctx.JSON(common_err.SERVICE_ERROR,
 			model.Result{Success: common_err.USER_NOT_EXIST, Message: common_err.GetMsg(common_err.USER_NOT_EXIST)})
 	}
+	// Its own budget, not the second factor's: this is what an owner does when something is
+	// wrong, and spending the other budget must not hold it back. Account numbers are
+	// positive, so the negated one is a key of its own in the same limiters.
+	if !userLimiter(-user.Id).Allow() {
+		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
+	}
 	if !passwordMatches(user.Password, oldPwd) {
 		return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.PWD_INVALID_OLD, Message: common_err.GetMsg(common_err.PWD_INVALID_OLD)})
 	}
