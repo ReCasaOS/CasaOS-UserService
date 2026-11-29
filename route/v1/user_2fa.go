@@ -14,6 +14,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/ReCasaOS/CasaOS-UserService/service"
+	model2 "github.com/ReCasaOS/CasaOS-UserService/service/model"
 )
 
 // Per-user limiter for second-factor and password checks: burst 5, refill
@@ -178,7 +179,8 @@ func PostUser2FAEnable(ctx echo.Context) error {
 	data := map[string]interface{}{"recovery_codes": plain}
 	// 2FA is on and these codes are shown once: a pair that cannot be made costs this
 	// session its renewal, never the codes.
-	if token, err := newTokens(service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id))); err == nil {
+	user.SessionVersion++ // see goOn
+	if token, err := newTokens(user); err == nil {
 		data["token"] = token
 	}
 	return ok(ctx, data)
@@ -218,7 +220,8 @@ func PostUser2FADisable(ctx echo.Context) error {
 	if !service.MyService.User().DisableUserTOTP(user.Id, user.TotpSecret) {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
 	}
-	return goOn(ctx, user.Id)
+	user.TotpEnabled = false
+	return goOn(ctx, user)
 }
 
 // PostUserEndSessions signs the account out everywhere else. The password is asked, as for
@@ -242,15 +245,14 @@ func PostUserEndSessions(ctx echo.Context) error {
 	if err := service.MyService.User().EndSessions(user.Id); err != nil {
 		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
 	}
-	return goOn(ctx, user.Id)
+	return goOn(ctx, user)
 }
 
 // goOn answers a session that just ended all the others, its own with them, with the pair
-// of the session the row is at now.
-func goOn(ctx echo.Context, id int) error {
-	user := service.MyService.User().GetUserAllInfoById(strconv.Itoa(id))
-	if user.Id == 0 { // gone since the change: no pair for an account that is not there
-		return fail(ctx, common_err.SERVICE_ERROR, common_err.USER_NOT_EXIST)
-	}
+// of the session that follows the one of the row as it was read before. The row is not read
+// again: if something else ended the sessions in between, a password change above all, the
+// pair made here is already ended and the refresh refuses it.
+func goOn(ctx echo.Context, user model2.UserDBModel) error {
+	user.SessionVersion++
 	return issueTokens(ctx, user)
 }

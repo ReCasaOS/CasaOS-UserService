@@ -479,7 +479,7 @@ func PutUserPassword(ctx echo.Context) error {
 	}
 	// The change ended every session of the account, this one with them: it goes on with the
 	// pair made here, of the session the row is at now. The body is the one of a login.
-	return goOn(ctx, user.Id)
+	return goOn(ctx, user)
 }
 
 // @Summary edit user nick
