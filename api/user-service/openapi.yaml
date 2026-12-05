@@ -16,6 +16,12 @@ servers:
 tags:
   - name: event
     description: Event related operations
+  - name: passkeys
+    description: |
+      Sign in with a passkey (WebAuthn). These routes belong to the v1 API and are described here
+      for reference only. Their paths below are relative to /v1/users, NOT to the /v2/users server
+      above (a path-level server breaks the v2 request validator). The v2 code generation skips
+      them (see the go:generate line in main.go).
 security:
   - access_token: []
 
@@ -92,6 +98,178 @@ paths:
         "500":
           $ref: "#/components/responses/BadResponse"
           description: Internal server error
+  /passkeys/login/begin:
+    post:
+      summary: Start a sign-in with a passkey
+      description: |
+        Public. No account is named: the authenticator offers the passkeys it holds for this
+        domain. The domain is taken from the Origin header, which must be https on a host name
+        (not an IP address). `options` is the WebAuthn publicKey object, with no `publicKey` wrapper.
+      operationId: passkeyLoginBegin
+      tags: [passkeys]
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          $ref: "#/components/responses/PasskeyCeremony"
+        "400":
+          $ref: "#/components/responses/PasskeyError"
+  /passkeys/login/finish:
+    post:
+      summary: Finish a sign-in with a passkey
+      description: |
+        Public. A passkey replaces both the password and the second factor, so an account with
+        2FA gets its tokens here without a code. The answer is the one of `/v1/users/login`.
+        A ceremony is good for one answer.
+      operationId: passkeyLoginFinish
+      tags: [passkeys]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ceremony, credential]
+              properties:
+                ceremony:
+                  type: string
+                credential:
+                  type: object
+                  description: The PublicKeyCredential the browser returned, as JSON
+      responses:
+        "200":
+          description: Signed in; same body as /v1/users/login
+        "400":
+          $ref: "#/components/responses/PasskeyError"
+  /current/passkeys:
+    get:
+      summary: List the passkeys of the current account
+      operationId: listPasskeys
+      tags: [passkeys]
+      responses:
+        "200":
+          description: The passkeys
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Passkey"
+  /current/passkeys/register/begin:
+    post:
+      summary: Start adding a passkey
+      description: The password is asked on top of the session and draws on the per-user attempt budget.
+      operationId: passkeyRegisterBegin
+      tags: [passkeys]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/PasskeyCeremony"
+        "400":
+          $ref: "#/components/responses/PasskeyError"
+  /current/passkeys/register/finish:
+    post:
+      summary: Finish adding a passkey
+      operationId: passkeyRegisterFinish
+      tags: [passkeys]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ceremony, name, credential]
+              properties:
+                ceremony:
+                  type: string
+                name:
+                  type: string
+                  maxLength: 64
+                credential:
+                  type: object
+                  description: The PublicKeyCredential the browser returned, as JSON
+      responses:
+        "200":
+          description: The passkey as stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                  data:
+                    $ref: "#/components/schemas/Passkey"
+        "400":
+          $ref: "#/components/responses/PasskeyError"
+  /current/passkeys/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+    put:
+      summary: Rename a passkey
+      operationId: renamePasskey
+      tags: [passkeys]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  maxLength: 64
+      responses:
+        "200":
+          description: Renamed
+        "400":
+          $ref: "#/components/responses/PasskeyError"
+    delete:
+      summary: Remove a passkey
+      description: |
+        Asks the password. The other sessions of the account are ended, and a new token pair
+        for this one is returned (same body as /v1/users/login).
+      operationId: deletePasskey
+      tags: [passkeys]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  type: string
+      responses:
+        "200":
+          description: Removed; a new token pair
+        "400":
+          $ref: "#/components/responses/PasskeyError"
 components:
   securitySchemes:
     access_token:
@@ -117,6 +295,42 @@ components:
         format: uuid
         example: 123e4567-e89b-12d3-a456-426655440000
   responses:
+    PasskeyCeremony:
+      description: A ceremony to answer once, and the options to hand to the browser
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              success:
+                type: integer
+              data:
+                type: object
+                properties:
+                  ceremony:
+                    type: string
+                  options:
+                    type: object
+                    description: The WebAuthn publicKey object
+    PasskeyError:
+      description: |
+        Refused. `success` is 10018 (passkeys unavailable on this page; `data.reason` is
+        no_origin, not_https or ip_address), 10019 (refused) or 10020 (no such passkey).
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              success:
+                type: integer
+              message:
+                type: string
+              data:
+                type: object
+                properties:
+                  reason:
+                    type: string
+                    enum: [no_origin, not_https, ip_address]
     OKResponse:
       description: OK
       content:
@@ -146,6 +360,23 @@ components:
           example:
             message: "Not Found"
   schemas:
+    Passkey:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        rp_id:
+          type: string
+          description: The domain the passkey was made for
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
     BaseResponse:
       type: object
       properties:
