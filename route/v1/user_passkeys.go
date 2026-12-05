@@ -279,8 +279,9 @@ func PostPasskeyLoginFinish(ctx echo.Context) error {
 	if err != nil || credential.Authenticator.CloneWarning {
 		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
 	}
-	if !service.MyService.User().TouchPasskey(stored.Id, credential.Authenticator.SignCount, time.Now()) {
-		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
+	// conditional on the count as read: a racing sign-in or a deleted row is a refusal
+	if !service.MyService.User().TouchPasskey(stored.Id, stored.SignCount, credential.Authenticator.SignCount, time.Now()) {
+		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
 	}
 	signedInFrom(ctx.RealIP())
 	return issueTokens(ctx, account.(webauthnUser).UserDBModel)

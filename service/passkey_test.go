@@ -106,8 +106,11 @@ func TestTouchPasskey(t *testing.T) {
 	a := u.CreateUser(model.UserDBModel{Username: "a"})
 	p := addKey(t, u, a.Id, "c1")
 	at := time.Unix(1700000000, 0)
-	if !u.TouchPasskey(p.Id, 7, at) || u.TouchPasskey(p.Id+99, 7, at) {
+	if !u.TouchPasskey(p.Id, 0, 7, at) || u.TouchPasskey(p.Id+99, 0, 7, at) {
 		t.Fatal("touch result")
+	}
+	if u.TouchPasskey(p.Id, 0, 9, at) { // the count moved since it was read
+		t.Fatal("a stale count was accepted")
 	}
 	got, _ := u.PasskeyByCredential("box.local", []byte("c1"))
 	if got.SignCount != 7 || got.LastUsedAt == nil || !got.LastUsedAt.Equal(at) {

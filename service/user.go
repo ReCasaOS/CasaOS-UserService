@@ -73,7 +73,7 @@ type UserService interface {
 	PasskeyByCredential(rpID string, credentialID []byte) (model.PasskeyDBModel, bool)
 	RenamePasskey(userID, id int, name string) bool
 	DeletePasskey(userID, id int) bool
-	TouchPasskey(id int, signCount uint32, usedAt time.Time) bool
+	TouchPasskey(id int, storedCount, signCount uint32, usedAt time.Time) bool
 	PasskeyCount(userID int) int64
 
 	GetKeyPair() (*ecdsa.PrivateKey, *ecdsa.PublicKey)

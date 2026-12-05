@@ -335,12 +335,19 @@ func TestSignInForADeletedAccount(t *testing.T) {
 
 func TestSignInCeremonyUsedOnce(t *testing.T) {
 	c, a := signInRig(t)
+	// counter 0 (a synced passkey): only the ceremony's single use can refuse the second
 	ceremony, options := signInBegin(c)
-	body := signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1)
+	body := signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 0, 1)
+	assertOneWins(t, c, body, body)
+}
+
+// assertOneWins sends both bodies to login/finish at once: one 200, one 400.
+func assertOneWins(t *testing.T, c client, bodies ...map[string]interface{}) {
+	t.Helper()
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	codes := map[int]int{}
-	for i := 0; i < 2; i++ {
+	for _, body := range bodies {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -354,6 +361,17 @@ func TestSignInCeremonyUsedOnce(t *testing.T) {
 	if codes[200] != 1 || codes[400] != 1 {
 		t.Fatalf("statuses: %v", codes)
 	}
+}
+
+// two ceremonies read the same stored count; the count is written once
+func TestSignInRacingCeremoniesSameCounter(t *testing.T) {
+	c, a := signInRig(t)
+	var bodies []map[string]interface{}
+	for i := 0; i < 2; i++ {
+		ceremony, options := signInBegin(c)
+		bodies = append(bodies, signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 5, 1))
+	}
+	assertOneWins(t, c, bodies...)
 }
 
 func TestSignInTouchesThePasskey(t *testing.T) {

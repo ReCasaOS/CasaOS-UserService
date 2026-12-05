@@ -51,8 +51,10 @@ func (u *userService) DeletePasskey(userID, id int) bool {
 	return changedOne("delete passkey", u.db.Where("id = ? AND user_id = ?", id, userID).Delete(&model.PasskeyDBModel{}))
 }
 
-func (u *userService) TouchPasskey(id int, signCount uint32, usedAt time.Time) bool {
-	res := u.db.Model(&model.PasskeyDBModel{}).Where("id = ?", id).Updates(map[string]interface{}{"sign_count": signCount, "last_used_at": usedAt})
+// TouchPasskey records a use if the stored count is still storedCount: two sign-ins that read the
+// same count cannot both win, and the count cannot go back.
+func (u *userService) TouchPasskey(id int, storedCount, signCount uint32, usedAt time.Time) bool {
+	res := u.db.Model(&model.PasskeyDBModel{}).Where("id = ? AND sign_count = ?", id, storedCount).Updates(map[string]interface{}{"sign_count": signCount, "last_used_at": usedAt})
 	if res.Error != nil {
 		logger.Error("touch passkey failed", zap.Error(res.Error))
 	}
