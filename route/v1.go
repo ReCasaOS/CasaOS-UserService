@@ -34,6 +34,8 @@ func InitRouter() http.Handler {
 	e.POST("/v1/users/register", v1.PostUserRegister)
 	e.POST("/v1/users/login", v1.PostUserLogin)
 	e.POST("/v1/users/2fa/verify", v1.PostUser2FAVerify)
+	e.POST("/v1/users/passkeys/login/begin", v1.PostPasskeyLoginBegin)
+	e.POST("/v1/users/passkeys/login/finish", v1.PostPasskeyLoginFinish)
 	e.POST("/v1/users/refresh", v1.PostUserRefreshToken)
 	// No short-term modifications
 	e.GET("/v1/users/image", v1.GetUserImage)

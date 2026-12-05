@@ -74,3 +74,33 @@ func (a *authenticator) create(t *testing.T, options map[string]interface{}, ori
 		},
 	}
 }
+
+// get answers the options of a sign-in (the "options" of login/begin), as a page served from
+// origin would: authenticatorData || SHA-256(clientDataJSON) signed with the key, a signature
+// counter of counter, and the account's user handle.
+func (a *authenticator) get(t *testing.T, options map[string]interface{}, origin, rpID string, counter uint32, userID int) map[string]interface{} {
+	t.Helper()
+	rpHash := sha256.Sum256([]byte(rpID))
+	flags := byte(0x05) // user present, user verified
+	if a.noUV {
+		flags = 0x01
+	}
+	authData := binary.BigEndian.AppendUint32(append(rpHash[:], flags), counter)
+	clientData, _ := json.Marshal(map[string]interface{}{"type": "webauthn.get", "challenge": options["challenge"], "origin": origin})
+	hash := sha256.Sum256(clientData)
+	sig, err := ecdsa.SignASN1(rand.Reader, a.key, sha256Sum(append(append([]byte{}, authData...), hash[:]...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]interface{}{
+		"id": b64.EncodeToString(a.id), "rawId": b64.EncodeToString(a.id), "type": "public-key",
+		"response": map[string]interface{}{
+			"authenticatorData": b64.EncodeToString(authData),
+			"clientDataJSON":    b64.EncodeToString(clientData),
+			"signature":         b64.EncodeToString(sig),
+			"userHandle":        b64.EncodeToString(binary.BigEndian.AppendUint64(nil, uint64(userID))),
+		},
+	}
+}
+
+func sha256Sum(b []byte) []byte { h := sha256.Sum256(b); return h[:] }

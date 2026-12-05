@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-UserService/pkg/utils/encryption"
 	v1 "github.com/ReCasaOS/CasaOS-UserService/route/v1"
+	"github.com/ReCasaOS/CasaOS-UserService/service"
 	model2 "github.com/ReCasaOS/CasaOS-UserService/service/model"
 	"golang.org/x/time/rate"
 )
@@ -209,5 +211,157 @@ func TestRegisterChecksWhatTheAuthenticatorSigned(t *testing.T) {
 	finish(passkeyOrigin, func(a *authenticator) { a.noUV = true }, passkeyOrigin, passkeyHost) // userVerification: required
 	if n := len(passkeyList(t, c, access)); n != 0 {
 		t.Fatalf("%d passkeys stored by refused answers", n)
+	}
+}
+
+// signInBegin starts a sign-in from the client's origin; it needs no session.
+func signInBegin(c client) (string, map[string]interface{}) {
+	begin := c.expect(200, 200, "POST", "/v1/users/passkeys/login/begin", "", map[string]string{})
+	options, _ := begin["options"].(map[string]interface{})
+	ceremony, _ := begin["ceremony"].(string)
+	return ceremony, options
+}
+
+// signInBody is what the page sends to login/finish.
+func signInBody(t *testing.T, a *authenticator, ceremony string, options map[string]interface{}, origin, rpID string, counter uint32, userID int) map[string]interface{} {
+	t.Helper()
+	return map[string]interface{}{"ceremony": ceremony, "credential": a.get(t, options, origin, rpID, counter, userID)}
+}
+
+// signInRig is passkeyRig with a passkey registered by the returned authenticator, for account 1.
+func signInRig(t *testing.T) (client, *authenticator) {
+	t.Helper()
+	c, access, _ := passkeyRig(t)
+	a := newAuthenticator(t)
+	register(t, c, access, a, "Phone")
+	return c, a
+}
+
+func TestSignInWithAPasskey(t *testing.T) {
+	c, a := signInRig(t)
+	// 2FA on: a passkey is both factors, the answer carries the tokens, not 10014
+	access, _ := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": passkeyPassword}))
+	secret, _ := c.expect(200, 200, "POST", "/v1/users/2fa/setup", access, map[string]string{"password": passkeyPassword})["secret"].(string)
+	c.expect(200, 200, "POST", "/v1/users/2fa/enable", access, map[string]string{"code": codeAt(t, secret, time.Now())})
+
+	ceremony, options := signInBegin(c)
+	if options["userVerification"] != "required" || options["rpId"] != passkeyHost {
+		t.Fatalf("options: %v", options)
+	}
+	data := c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1))
+	tokens(t, data)
+	if user, _ := data["user"].(map[string]interface{}); user["username"] != "admin" {
+		t.Fatalf("user: %v", data["user"])
+	}
+	if data["pre_auth_token"] != nil {
+		t.Fatalf("a second factor was asked: %v", data)
+	}
+}
+
+func TestSignInRefusesAnotherDomain(t *testing.T) {
+	c, a := signInRig(t)
+	other := "https://autre.exemple.fr"
+	c.origin = other
+	ceremony, options := signInBegin(c)
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, other, "autre.exemple.fr", 1, 1))
+	// signed for the right domain on a page of the wrong one
+	ceremony, options = signInBegin(c)
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1))
+}
+
+func TestSignInRefusesWithoutUserVerification(t *testing.T) {
+	c, a := signInRig(t)
+	a.noUV = true
+	ceremony, options := signInBegin(c)
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1))
+}
+
+func TestSignInRefusesAnotherAccountsHandle(t *testing.T) {
+	c, a := signInRig(t)
+	ceremony, options := signInBegin(c)
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 2))
+}
+
+func TestSignInRefusesACounterThatGoesBack(t *testing.T) {
+	c, a := signInRig(t)
+	signIn := func(counter uint32, status, code int) {
+		t.Helper()
+		ceremony, options := signInBegin(c)
+		c.expect(status, code, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, counter, 1))
+	}
+	signIn(5, 200, 200)
+	signIn(3, 400, 10019)
+	signIn(5, 400, 10019) // not above the stored one either
+	signIn(6, 200, 200)   // and the refusals changed nothing
+
+	// an authenticator without a counter stays at 0
+	c, a = signInRig(t)
+	signIn(0, 200, 200)
+	signIn(0, 200, 200)
+}
+
+func TestSignInCountsAgainstTheLoginBudget(t *testing.T) {
+	c, a := signInRig(t)
+	v1.LoginLimit = 0 // no refill
+	v1.ResetLoginLimiters()
+	// five stranger tries, then the sixth is refused before anything is looked at
+	for i := 0; i < 5; i++ {
+		c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", map[string]interface{}{"ceremony": "nothing", "credential": map[string]string{}})
+	}
+	c.expect(429, 10012, "POST", "/v1/users/passkeys/login/finish", "", map[string]interface{}{"ceremony": "nothing", "credential": map[string]string{}})
+
+	// a success gives its address a budget of its own: it survives the strangers' being spent
+	v1.ResetLoginLimiters()
+	ceremony, options := signInBegin(c)
+	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1))
+	stranger := c
+	stranger.ip = "10.0.0.9"
+	for i := 0; i < 6; i++ {
+		stranger.do("POST", "/v1/users/passkeys/login/finish", "", map[string]interface{}{"ceremony": "nothing", "credential": map[string]string{}})
+	}
+	ceremony, options = signInBegin(c)
+	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 2, 1))
+}
+
+func TestSignInForADeletedAccount(t *testing.T) {
+	c, a := signInRig(t)
+	users := service.MyService.User()
+	if err := users.DeleteUserById("1"); err != nil {
+		t.Fatal(err)
+	}
+	ceremony, options := signInBegin(c)
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1))
+}
+
+func TestSignInCeremonyUsedOnce(t *testing.T) {
+	c, a := signInRig(t)
+	ceremony, options := signInBegin(c)
+	body := signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	codes := map[int]int{}
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			status, _ := c.send("POST", "/v1/users/passkeys/login/finish", "", body)
+			mu.Lock()
+			codes[status]++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if codes[200] != 1 || codes[400] != 1 {
+		t.Fatalf("statuses: %v", codes)
+	}
+}
+
+func TestSignInTouchesThePasskey(t *testing.T) {
+	c, a := signInRig(t)
+	ceremony, options := signInBegin(c)
+	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 4, 1))
+	access, _ := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": passkeyPassword}))
+	if listed := passkeyList(t, c, access); len(listed) != 1 || listed[0]["last_used_at"] == nil {
+		t.Fatalf("last_used_at: %v", listed)
 	}
 }

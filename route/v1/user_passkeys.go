@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/common_err"
@@ -39,6 +40,7 @@ func (u webauthnUser) WebAuthnCredentials() []webauthn.Credential {
 	list := make([]webauthn.Credential, 0, len(u.passkeys))
 	for _, p := range u.passkeys {
 		list = append(list, webauthn.Credential{ID: p.CredentialId, PublicKey: p.PublicKey,
+			Flags:         webauthn.CredentialFlags{UserPresent: true, UserVerified: true, BackupEligible: p.BackupEligible, BackupState: p.BackupState},
 			Authenticator: webauthn.Authenticator{AAGUID: p.AAGUID, SignCount: p.SignCount}})
 	}
 	return list
@@ -218,4 +220,68 @@ func DeleteUserPasskey(ctx echo.Context) error {
 		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
 	}
 	return goOn(ctx, user.UserDBModel)
+}
+
+// PostPasskeyLoginBegin starts a sign-in with no account named: the authenticator offers the
+// passkeys it holds for this domain. Public, like /login.
+func PostPasskeyLoginBegin(ctx echo.Context) error {
+	party, rpID, err := passkeyParty(ctx.Request().Header.Get("Origin"))
+	if err != nil {
+		return passkeysUnavailable(ctx, err)
+	}
+	assertion, session, err := party.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return passkeysUnavailable(ctx, err)
+	}
+	return ok(ctx, map[string]interface{}{"ceremony": logins.put(*session, rpID, 0), "options": assertion.Response})
+}
+
+// PostPasskeyLoginFinish signs in with what the authenticator signed. A passkey is the password
+// and the second factor in one (it is a possession checked by a fingerprint or a PIN), so a
+// 2FA account gets its tokens here. Public: it draws on the /login budget, first of all.
+func PostPasskeyLoginFinish(ctx echo.Context) error {
+	if !loginBudget(ctx.RealIP()).Allow() {
+		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
+	}
+	var body struct {
+		Ceremony   string          `json:"ceremony"`
+		Credential json.RawMessage `json:"credential"`
+	}
+	ctx.Bind(&body)
+	// taken before anything is checked: a ceremony is good for one answer
+	c, live := logins.take(body.Ceremony)
+	party, rpID, err := passkeyParty(ctx.Request().Header.Get("Origin"))
+	if err != nil {
+		return passkeysUnavailable(ctx, err)
+	}
+	if !live || c.rpID != rpID {
+		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(body.Credential)
+	if err != nil {
+		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
+	}
+	var stored model2.PasskeyDBModel
+	account, credential, err := party.ValidatePasskeyLogin(func(rawID, userHandle []byte) (webauthn.User, error) {
+		p, found := service.MyService.User().PasskeyByCredential(rpID, rawID)
+		// the passkey must belong to the account the authenticator names
+		if !found || len(userHandle) != 8 || binary.BigEndian.Uint64(userHandle) != uint64(p.UserId) {
+			return nil, errors.New("unknown passkey")
+		}
+		user := service.MyService.User().GetUserAllInfoById(strconv.Itoa(p.UserId))
+		if user.Id == 0 {
+			return nil, errors.New("unknown account")
+		}
+		stored = p
+		return webauthnUser{user, []model2.PasskeyDBModel{p}}, nil
+	}, c.session, parsed)
+	// a counter that did not go forward is a copied authenticator; 0 then 0 is not
+	if err != nil || credential.Authenticator.CloneWarning {
+		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
+	}
+	if !service.MyService.User().TouchPasskey(stored.Id, credential.Authenticator.SignCount, time.Now()) {
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
+	}
+	signedInFrom(ctx.RealIP())
+	return issueTokens(ctx, account.(webauthnUser).UserDBModel)
 }
