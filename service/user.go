@@ -56,9 +56,10 @@ type UserService interface {
 	SetUserRights(id string, rights []string) error
 	SetUserFolders(id string, folders []Folder) error
 	UpdateUserTOTP(m model.UserDBModel) error
-	// ResetUserCredentials writes the password and the four 2FA columns, and ends the sessions
-	// opened before, in one transaction: all, or none
-	ResetUserCredentials(m model.UserDBModel) error
+	// ResetUserCredentials writes the password and the four 2FA columns, removes the passkeys and
+	// ends the sessions opened before, in one transaction: all, or none. It returns how many
+	// passkeys went.
+	ResetUserCredentials(m model.UserDBModel) (int64, error)
 	ReplacePasswordHash(id int, current, replacement string) bool
 	EnableUserTOTP(id int, secret string, step int64, hashes []string) bool
 	ClearPendingTOTP(id int, secret string) bool
@@ -367,14 +368,21 @@ func (u *userService) UseRecoveryCode(id int, code string) bool {
 	return changedOne("use recovery code", u.db.Model(&model.UserDBModel{Id: id}).Select("recovery_codes").Where("recovery_codes = ?", string(prev)).Updates(&model.UserDBModel{RecoveryCodes: remaining}))
 }
 
-func (u *userService) ResetUserCredentials(m model.UserDBModel) error {
-	// one transaction: the credentials and the end of the sessions opened with the old ones
-	return u.db.Transaction(func(tx *gorm.DB) error {
+func (u *userService) ResetUserCredentials(m model.UserDBModel) (removed int64, err error) {
+	// one transaction: the credentials, the passkeys (a way in a thief may have planted) and the
+	// end of the sessions opened with the old ones
+	err = u.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&m).Select("password", "totp_secret", "totp_enabled", "totp_last_step", "recovery_codes").Updates(&m).Error; err != nil {
 			return err
 		}
+		res := tx.Where("user_id = ?", m.Id).Delete(&model.PasskeyDBModel{})
+		if res.Error != nil {
+			return res.Error
+		}
+		removed = res.RowsAffected
 		return tx.Model(&m).Update("session_version", gorm.Expr("session_version + 1")).Error
 	})
+	return removed, err
 }
 
 func (u *userService) UpdateUserPassword(m model.UserDBModel) error {

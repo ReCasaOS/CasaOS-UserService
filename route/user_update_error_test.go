@@ -32,7 +32,7 @@ func TestPasswordAndTOTPWritesReportTheirErrors(t *testing.T) {
 	if err := users.UpdateUserTOTP(user); err == nil {
 		t.Error("UpdateUserTOTP: nil on a write that failed")
 	}
-	if err := users.ResetUserCredentials(user); err == nil {
+	if _, err := users.ResetUserCredentials(user); err == nil {
 		t.Error("ResetUserCredentials: nil on a write that failed")
 	}
 }
@@ -49,7 +49,7 @@ func TestResetUserCredentialsWritesBoth(t *testing.T) {
 	users := service.NewUserService(db, filepath.Join(t.TempDir(), "user-service.key"))
 	user := users.CreateUser(model2.UserDBModel{Username: "owner", Password: "old", Role: "admin", TotpSecret: "S", TotpEnabled: true, TotpLastStep: 7, RecoveryCodes: []string{"h"}})
 	user.Password, user.TotpSecret, user.TotpEnabled, user.TotpLastStep, user.RecoveryCodes = "new", "", false, 0, nil
-	if err := users.ResetUserCredentials(user); err != nil {
+	if _, err := users.ResetUserCredentials(user); err != nil {
 		t.Fatal(err)
 	}
 	got := users.GetUserAllInfoByName("owner")

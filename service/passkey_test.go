@@ -92,6 +92,28 @@ func TestDeletingAnAccountDeletesItsPasskeys(t *testing.T) {
 	}
 }
 
+// The shell reset (-ru) is the way back in for an owner who lost every way in, or whose account
+// was taken: a passkey the thief added must not outlive it.
+func TestResetUserCredentialsRemovesThePasskeys(t *testing.T) {
+	u := passkeyService(t)
+	a := u.CreateUser(model.UserDBModel{Username: "a", Password: "old"})
+	b := u.CreateUser(model.UserDBModel{Username: "b"})
+	addKey(t, u, a.Id, "ca1")
+	addKey(t, u, a.Id, "ca2")
+	addKey(t, u, b.Id, "cb")
+	a.Password = "new"
+	removed, err := u.ResetUserCredentials(a)
+	if err != nil || removed != 2 {
+		t.Fatalf("removed %d, err %v", removed, err)
+	}
+	if u.PasskeyCount(a.Id) != 0 || u.PasskeyCount(b.Id) != 1 {
+		t.Fatal("the passkeys of the reset account must go, and only those")
+	}
+	if got := u.GetUserAllInfoByName("a"); got.Password != "new" {
+		t.Fatalf("the password: %q", got.Password)
+	}
+}
+
 func TestPasskeyByCredentialMatchesTheDomain(t *testing.T) {
 	u := passkeyService(t)
 	a := u.CreateUser(model.UserDBModel{Username: "a"})

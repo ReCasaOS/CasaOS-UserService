@@ -112,11 +112,13 @@ func init() {
 		userData.Password = encryption.HashPassword(password)
 		// The shell is the way back in when the authenticator and the recovery codes are both lost.
 		userData.TotpSecret, userData.TotpEnabled, userData.TotpLastStep, userData.RecoveryCodes = "", false, 0, nil
-		// one UPDATE: never a new password nobody was told, with 2FA still on
-		if err := users.ResetUserCredentials(userData); err != nil {
+		// one transaction: never a new password nobody was told, with 2FA still on or a passkey left
+		removed, err := users.ResetUserCredentials(userData)
+		if err != nil {
 			failed("user not reset", err)
 		}
 		fmt.Println("User reset successful, two-factor authentication disabled")
+		fmt.Println("Passkeys removed:", removed)
 		fmt.Println("UserName:" + userData.Username)
 		fmt.Println("Password:" + password)
 		os.Exit(0)
