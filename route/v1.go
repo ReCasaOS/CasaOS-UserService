@@ -34,6 +34,8 @@ func InitRouter() http.Handler {
 	e.POST("/v1/users/register", v1.PostUserRegister)
 	e.POST("/v1/users/login", v1.PostUserLogin)
 	e.POST("/v1/users/2fa/verify", v1.PostUser2FAVerify)
+	e.POST("/v1/users/passkeys/login/begin", v1.PostPasskeyLoginBegin)
+	e.POST("/v1/users/passkeys/login/finish", v1.PostPasskeyLoginFinish)
 	e.POST("/v1/users/refresh", v1.PostUserRefreshToken)
 	// No short-term modifications
 	e.GET("/v1/users/image", v1.GetUserImage)
@@ -81,6 +83,12 @@ func InitRouter() http.Handler {
 		v1UsersGroup.POST("/2fa/setup", v1.PostUser2FASetup)
 		v1UsersGroup.POST("/2fa/enable", v1.PostUser2FAEnable)
 		v1UsersGroup.POST("/2fa/disable", v1.PostUser2FADisable)
+
+		v1UsersGroup.GET("/current/passkeys", v1.GetUserPasskeys)
+		v1UsersGroup.POST("/current/passkeys/register/begin", v1.PostUserPasskeyBegin)
+		v1UsersGroup.POST("/current/passkeys/register/finish", v1.PostUserPasskeyFinish)
+		v1UsersGroup.PUT("/current/passkeys/:id", v1.PutUserPasskey)
+		v1UsersGroup.DELETE("/current/passkeys/:id", v1.DeleteUserPasskey)
 
 		// the routes that keep a body or a file read 10 MB at most
 		bodyLimit := echo_middleware.BodyLimit("10M")

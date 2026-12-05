@@ -22,5 +22,8 @@ func GetMsg(code int) string {
 	if msg, ok := twoFAMsg[code]; ok {
 		return msg
 	}
+	if msg, ok := passkeyMsg[code]; ok {
+		return msg
+	}
 	return common_err.GetMsg(code)
 }

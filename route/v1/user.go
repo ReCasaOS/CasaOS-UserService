@@ -563,9 +563,10 @@ func GetUserInfo(ctx echo.Context) error {
 			Message: common_err.GetMsg(common_err.SUCCESS),
 			Data: struct {
 				model2.UserDBModel
-				Rights  []string         `json:"rights"`
-				Folders []service.Folder `json:"folders"`
-			}{user, rights, folders},
+				Rights       []string         `json:"rights"`
+				Folders      []service.Folder `json:"folders"`
+				PasskeyCount int64            `json:"passkey_count"`
+			}{user, rights, folders, service.MyService.User().PasskeyCount(user.Id)},
 		})
 }
 

@@ -67,6 +67,15 @@ type UserService interface {
 	ConsumeTOTPStep(id int, step int64) bool
 	UseRecoveryCode(id int, code string) bool
 
+	// Passkeys: each belongs to one account; a change keyed on the wrong account changes nothing
+	ListPasskeys(userID int) []model.PasskeyDBModel
+	AddPasskey(p model.PasskeyDBModel) error
+	PasskeyByCredential(rpID string, credentialID []byte) (model.PasskeyDBModel, bool)
+	RenamePasskey(userID, id int, name string) bool
+	DeletePasskey(userID, id int) bool
+	TouchPasskey(id int, storedCount, signCount uint32, usedAt time.Time) bool
+	PasskeyCount(userID int) int64
+
 	GetKeyPair() (*ecdsa.PrivateKey, *ecdsa.PublicKey)
 	IssuePreAuthToken(m model.UserDBModel) (string, error)
 	ParsePreAuthToken(token string) (*jwt.Claims, error)
@@ -93,7 +102,13 @@ type userService struct {
 }
 
 func (u *userService) DeleteUserById(id string) error {
-	return u.db.Where("id= ?", id).Delete(&model.UserDBModel{}).Error
+	// the account's passkeys go with it, or a deleted account's number reused would inherit them
+	return u.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", id).Delete(&model.PasskeyDBModel{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id= ?", id).Delete(&model.UserDBModel{}).Error
+	})
 }
 
 func (u *userService) GetAllUserName() (list []model.UserDBModel) {
@@ -460,8 +475,8 @@ func NewUserService(db *gorm.DB, keyPath string) UserService {
 		logger.Error("failed to generate key pair for pre-auth tokens", zap.Error(err))
 		return nil
 	}
-	if err := db.AutoMigrate(&model.UserIdCounter{}); err != nil {
-		logger.Error("could not create the account number table", zap.Error(err))
+	if err := db.AutoMigrate(&model.UserIdCounter{}, &model.PasskeyDBModel{}); err != nil {
+		logger.Error("could not create the account number or passkeys table", zap.Error(err))
 	}
 
 	return &userService{
