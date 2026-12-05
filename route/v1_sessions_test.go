@@ -108,7 +108,7 @@ func TestARefreshTokenStopsWorkingWhenTheCredentialsAreReset(t *testing.T) {
 	_, refresh := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": password}))
 
 	user.Password = encryption.HashPassword("battery staple")
-	if err := users.ResetUserCredentials(user); err != nil {
+	if _, err := users.ResetUserCredentials(user); err != nil {
 		t.Fatal(err)
 	}
 

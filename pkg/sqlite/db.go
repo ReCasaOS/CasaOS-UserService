@@ -43,9 +43,13 @@ func GetDb(dbPath string) *gorm.DB {
 
 	gdb = db
 
-	err = db.AutoMigrate(model2.UserDBModel{}, model.EventModel{})
+	err = migrateAll(db)
 	if err != nil {
 		logger.Error("check or create db error", zap.Any("error", err))
 	}
 	return db
+}
+
+func migrateAll(db *gorm.DB) error {
+	return db.AutoMigrate(model2.UserDBModel{}, model.EventModel{}, model2.PasskeyDBModel{})
 }

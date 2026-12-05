@@ -49,12 +49,23 @@ type client struct {
 	h http.Handler
 	// ip is the address the request comes from; empty is 10.0.0.1
 	ip string
+	// origin is sent as the Origin header when set: passkeys take their domain from it
+	origin string
 }
 
 // do sends a JSON request from a non-loopback address with the raw token in
 // Authorization, as the dashboard does. Off loopback, the JWT middleware's
 // skip (loopback plus the internal secret) can never apply.
 func (c client) do(method, path, token string, body interface{}) (int, result) {
+	c.t.Helper()
+	code, raw := c.send(method, path, token, body)
+	var res result
+	_ = json.Unmarshal(raw, &res)
+	return code, res
+}
+
+// send is do, with the answer's body as it came.
+func (c client) send(method, path, token string, body interface{}) (int, []byte) {
 	c.t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
@@ -65,14 +76,15 @@ func (c client) do(method, path, token string, body interface{}) (int, result) {
 	req := httptest.NewRequest(method, path, &buf)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Real-IP", cmp.Or(c.ip, "10.0.0.1"))
+	if c.origin != "" {
+		req.Header.Set("Origin", c.origin)
+	}
 	if token != "" {
 		req.Header.Set("Authorization", token)
 	}
 	rec := httptest.NewRecorder()
 	c.h.ServeHTTP(rec, req)
-	var res result
-	_ = json.Unmarshal(rec.Body.Bytes(), &res)
-	return rec.Code, res
+	return rec.Code, rec.Body.Bytes()
 }
 
 // expect asserts the HTTP status and the envelope code, and returns data.
@@ -139,7 +151,7 @@ func newRigDB(t *testing.T) (service.UserService, client, *gorm.DB) {
 	}
 	sqlDB, _ := db.DB()
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&model2.UserDBModel{}); err != nil {
+	if err := db.AutoMigrate(&model2.UserDBModel{}, &model2.PasskeyDBModel{}); err != nil {
 		t.Fatal(err)
 	}
 	users := service.NewUserService(db, filepath.Join(t.TempDir(), "user-service.key"))

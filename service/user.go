@@ -56,9 +56,10 @@ type UserService interface {
 	SetUserRights(id string, rights []string) error
 	SetUserFolders(id string, folders []Folder) error
 	UpdateUserTOTP(m model.UserDBModel) error
-	// ResetUserCredentials writes the password and the four 2FA columns, and ends the sessions
-	// opened before, in one transaction: all, or none
-	ResetUserCredentials(m model.UserDBModel) error
+	// ResetUserCredentials writes the password and the four 2FA columns, removes the passkeys and
+	// ends the sessions opened before, in one transaction: all, or none. It returns how many
+	// passkeys went.
+	ResetUserCredentials(m model.UserDBModel) (int64, error)
 	ReplacePasswordHash(id int, current, replacement string) bool
 	EnableUserTOTP(id int, secret string, step int64, hashes []string) bool
 	ClearPendingTOTP(id int, secret string) bool
@@ -66,6 +67,15 @@ type UserService interface {
 	DisableUserTOTP(id int, secret string) bool
 	ConsumeTOTPStep(id int, step int64) bool
 	UseRecoveryCode(id int, code string) bool
+
+	// Passkeys: each belongs to one account; a change keyed on the wrong account changes nothing
+	ListPasskeys(userID int) []model.PasskeyDBModel
+	AddPasskey(p model.PasskeyDBModel) error
+	PasskeyByCredential(rpID string, credentialID []byte) (model.PasskeyDBModel, bool)
+	RenamePasskey(userID, id int, name string) bool
+	DeletePasskey(userID, id int) bool
+	TouchPasskey(id int, storedCount, signCount uint32, usedAt time.Time) bool
+	PasskeyCount(userID int) int64
 
 	GetKeyPair() (*ecdsa.PrivateKey, *ecdsa.PublicKey)
 	IssuePreAuthToken(m model.UserDBModel) (string, error)
@@ -93,7 +103,13 @@ type userService struct {
 }
 
 func (u *userService) DeleteUserById(id string) error {
-	return u.db.Where("id= ?", id).Delete(&model.UserDBModel{}).Error
+	// the account's passkeys go with it, or a deleted account's number reused would inherit them
+	return u.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", id).Delete(&model.PasskeyDBModel{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id= ?", id).Delete(&model.UserDBModel{}).Error
+	})
 }
 
 func (u *userService) GetAllUserName() (list []model.UserDBModel) {
@@ -352,14 +368,21 @@ func (u *userService) UseRecoveryCode(id int, code string) bool {
 	return changedOne("use recovery code", u.db.Model(&model.UserDBModel{Id: id}).Select("recovery_codes").Where("recovery_codes = ?", string(prev)).Updates(&model.UserDBModel{RecoveryCodes: remaining}))
 }
 
-func (u *userService) ResetUserCredentials(m model.UserDBModel) error {
-	// one transaction: the credentials and the end of the sessions opened with the old ones
-	return u.db.Transaction(func(tx *gorm.DB) error {
+func (u *userService) ResetUserCredentials(m model.UserDBModel) (removed int64, err error) {
+	// one transaction: the credentials, the passkeys (a way in a thief may have planted) and the
+	// end of the sessions opened with the old ones
+	err = u.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&m).Select("password", "totp_secret", "totp_enabled", "totp_last_step", "recovery_codes").Updates(&m).Error; err != nil {
 			return err
 		}
+		res := tx.Where("user_id = ?", m.Id).Delete(&model.PasskeyDBModel{})
+		if res.Error != nil {
+			return res.Error
+		}
+		removed = res.RowsAffected
 		return tx.Model(&m).Update("session_version", gorm.Expr("session_version + 1")).Error
 	})
+	return removed, err
 }
 
 func (u *userService) UpdateUserPassword(m model.UserDBModel) error {
@@ -460,8 +483,8 @@ func NewUserService(db *gorm.DB, keyPath string) UserService {
 		logger.Error("failed to generate key pair for pre-auth tokens", zap.Error(err))
 		return nil
 	}
-	if err := db.AutoMigrate(&model.UserIdCounter{}); err != nil {
-		logger.Error("could not create the account number table", zap.Error(err))
+	if err := db.AutoMigrate(&model.UserIdCounter{}, &model.PasskeyDBModel{}); err != nil {
+		logger.Error("could not create the account number or passkeys table", zap.Error(err))
 	}
 
 	return &userService{

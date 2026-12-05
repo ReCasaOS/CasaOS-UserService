@@ -77,3 +77,21 @@ func TestAutoMigrateKeepsExistingUser(t *testing.T) {
 		t.Fatalf("zero values were not written: %+v", got)
 	}
 }
+
+func TestAutoMigrateCreatesThePasskeysTable(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, _ := db.DB()
+	sqlDB.SetMaxOpenConns(1)
+	if err := db.AutoMigrate(&oldUser{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateAll(db); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasTable("o_passkeys") {
+		t.Fatal("o_passkeys missing after migration of an old database")
+	}
+}
