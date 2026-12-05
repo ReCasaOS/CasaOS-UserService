@@ -17,14 +17,18 @@ func (e *unavailableError) Error() string { return "passkeys unavailable: " + e.
 // the hostname of the Origin, so a box reached by several names works on each.
 func passkeyParty(origin string) (*webauthn.WebAuthn, string, error) {
 	u, err := url.Parse(origin)
-	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+	if err != nil || u.Scheme == "" || u.Hostname() == "" || u.User != nil ||
+		u.Opaque != "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return nil, "", &unavailableError{Reason: "no_origin"}
 	}
 	host := strings.ToLower(u.Hostname())
 	if net.ParseIP(host) != nil {
 		return nil, "", &unavailableError{Reason: "ip_address"}
 	}
-	if u.Scheme != "https" && host != "localhost" {
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && host == "localhost":
+	default:
 		return nil, "", &unavailableError{Reason: "not_https"}
 	}
 	w, err := webauthn.New(&webauthn.Config{
