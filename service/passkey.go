@@ -39,8 +39,9 @@ func (u *userService) AddPasskey(p model.PasskeyDBModel) error {
 // PasskeyByCredential finds a credential for the domain it was made for: the same id under
 // another rpID is not this passkey.
 func (u *userService) PasskeyByCredential(rpID string, credentialID []byte) (p model.PasskeyDBModel, ok bool) {
-	err := u.db.Where("credential_id = ? AND rp_id = ?", credentialID, rpID).First(&p).Error
-	return p, err == nil
+	// Find, not First: an unknown credential on the public route is no "record not found" log line
+	res := u.db.Where("credential_id = ? AND rp_id = ?", credentialID, rpID).Limit(1).Find(&p)
+	return p, res.Error == nil && res.RowsAffected == 1
 }
 
 func (u *userService) RenamePasskey(userID, id int, name string) bool {

@@ -62,6 +62,18 @@ func passkeysUnavailable(ctx echo.Context, err error) error {
 	return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
 }
 
+// passkeyRefused answers 10019 and logs why the library said no. Its details name the check
+// (the origin, the RP ID hash, a flag) and the values compared, never a key or a password.
+func passkeyRefused(ctx echo.Context, what string, err error) error {
+	fields := []zap.Field{zap.Error(err)}
+	var pe *protocol.Error
+	if errors.As(err, &pe) && pe.DevInfo != "" {
+		fields = append(fields, zap.String("debug", pe.DevInfo))
+	}
+	logger.Warn(what, fields...)
+	return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
+}
+
 func GetUserPasskeys(ctx echo.Context) error {
 	user, found := currentWebauthnUser(ctx)
 	if !found {
@@ -99,10 +111,9 @@ func PostUserPasskeyBegin(ctx echo.Context) error {
 	}
 	// a discoverable credential with a check of the person, so that sign-in needs no username
 	creation, session, err := party.BeginRegistration(user,
-		webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
-			ResidentKey:      protocol.ResidentKeyRequirementRequired,
-			UserVerification: protocol.VerificationRequired,
-		}),
+		webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{UserVerification: protocol.VerificationRequired}),
+		// after the selection, which it would replace: residentKey and the older requireResidentKey
+		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
 		webauthn.WithExclusions(exclude),
 		webauthn.WithConveyancePreference(protocol.PreferNoAttestation))
 	if err != nil {
@@ -139,11 +150,11 @@ func PostUserPasskeyFinish(ctx echo.Context) error {
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(body.Credential)
 	if err != nil {
-		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
+		return passkeyRefused(ctx, "passkey registration refused", err)
 	}
 	cred, err := party.CreateCredential(user, c.session, parsed)
 	if err != nil {
-		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
+		return passkeyRefused(ctx, "passkey registration refused", err)
 	}
 	transports := make([]string, len(cred.Transport))
 	for i, t := range cred.Transport {
@@ -191,7 +202,13 @@ func PutUserPasskey(ctx echo.Context) error {
 	if !service.MyService.User().RenamePasskey(user.Id, id, name) {
 		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_NOT_FOUND)
 	}
-	return ok(ctx, nil)
+	// the passkey as stored now
+	for _, p := range service.MyService.User().ListPasskeys(user.Id) {
+		if p.Id == id {
+			return ok(ctx, p)
+		}
+	}
+	return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_NOT_FOUND)
 }
 
 // DeleteUserPasskey removes one, on the password, and ends the other sessions: a passkey that
@@ -259,7 +276,7 @@ func PostPasskeyLoginFinish(ctx echo.Context) error {
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(body.Credential)
 	if err != nil {
-		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
+		return passkeyRefused(ctx, "passkey sign-in refused", err)
 	}
 	var stored model2.PasskeyDBModel
 	account, credential, err := party.ValidatePasskeyLogin(func(rawID, userHandle []byte) (webauthn.User, error) {
@@ -275,12 +292,18 @@ func PostPasskeyLoginFinish(ctx echo.Context) error {
 		stored = p
 		return webauthnUser{user, []model2.PasskeyDBModel{p}}, nil
 	}, c.session, parsed)
+	if err != nil {
+		return passkeyRefused(ctx, "passkey sign-in refused", err)
+	}
+	counts := []zap.Field{zap.Int("passkey", stored.Id), zap.Uint32("stored", stored.SignCount), zap.Uint32("received", credential.Authenticator.SignCount)}
 	// a counter that did not go forward is a copied authenticator; 0 then 0 is not
-	if err != nil || credential.Authenticator.CloneWarning {
+	if credential.Authenticator.CloneWarning {
+		logger.Warn("passkey sign-in refused: the signature counter did not go forward", counts...)
 		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
 	}
 	// conditional on the count as read: a racing sign-in or a deleted row is a refusal
 	if !service.MyService.User().TouchPasskey(stored.Id, stored.SignCount, credential.Authenticator.SignCount, time.Now()) {
+		logger.Warn("passkey sign-in refused: the sign count changed since it was read, or the passkey is gone", counts...)
 		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
 	}
 	signedInFrom(ctx.RealIP())

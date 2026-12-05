@@ -1,6 +1,7 @@
 package route_test
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -61,7 +62,7 @@ func TestRegisterAPasskey(t *testing.T) {
 	begin := c.expect(200, 200, "POST", "/v1/users/current/passkeys/register/begin", access, map[string]string{"password": passkeyPassword})
 	options, _ := begin["options"].(map[string]interface{})
 	sel, _ := options["authenticatorSelection"].(map[string]interface{})
-	if sel["residentKey"] != "required" || sel["userVerification"] != "required" {
+	if sel["residentKey"] != "required" || sel["requireResidentKey"] != true || sel["userVerification"] != "required" {
 		t.Fatalf("authenticatorSelection: %v", sel)
 	}
 	if rp, _ := options["rp"].(map[string]interface{}); rp["id"] != passkeyHost {
@@ -165,7 +166,9 @@ func TestRenameAndDeleteOnlyTheirOwn(t *testing.T) {
 
 	c.expect(400, 10020, "PUT", path, second, map[string]string{"name": "Mine now"})
 	c.expect(400, 10020, "DELETE", path, second, map[string]string{"password": passkeyPassword})
-	c.expect(200, 200, "PUT", path, first, map[string]string{"name": "Laptop"})
+	if renamed := c.expect(200, 200, "PUT", path, first, map[string]string{"name": "Laptop"}); renamed["name"] != "Laptop" || renamed["id"] != saved["id"] || renamed["rp_id"] != passkeyHost {
+		t.Fatalf("the rename answers the passkey: %v", renamed)
+	}
 	if listed := passkeyList(t, c, first); len(listed) != 1 || listed[0]["name"] != "Laptop" {
 		t.Fatalf("after the rename: %v", listed)
 	}
@@ -223,9 +226,9 @@ func signInBegin(c client) (string, map[string]interface{}) {
 }
 
 // signInBody is what the page sends to login/finish.
-func signInBody(t *testing.T, a *authenticator, ceremony string, options map[string]interface{}, origin, rpID string, counter uint32, userID int) map[string]interface{} {
+func signInBody(t *testing.T, a *authenticator, ceremony string, options map[string]interface{}, origin, rpID string, counter uint32) map[string]interface{} {
 	t.Helper()
-	return map[string]interface{}{"ceremony": ceremony, "credential": a.get(t, options, origin, rpID, counter, userID)}
+	return map[string]interface{}{"ceremony": ceremony, "credential": a.get(t, options, origin, rpID, counter)}
 }
 
 // signInRig is passkeyRig with a passkey registered by the returned authenticator, for account 1.
@@ -248,7 +251,7 @@ func TestSignInWithAPasskey(t *testing.T) {
 	if options["userVerification"] != "required" || options["rpId"] != passkeyHost {
 		t.Fatalf("options: %v", options)
 	}
-	data := c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1))
+	data := c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1))
 	tokens(t, data)
 	if user, _ := data["user"].(map[string]interface{}); user["username"] != "admin" {
 		t.Fatalf("user: %v", data["user"])
@@ -263,23 +266,24 @@ func TestSignInRefusesAnotherDomain(t *testing.T) {
 	other := "https://autre.exemple.fr"
 	c.origin = other
 	ceremony, options := signInBegin(c)
-	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, other, "autre.exemple.fr", 1, 1))
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, other, "autre.exemple.fr", 1))
 	// signed for the right domain on a page of the wrong one
 	ceremony, options = signInBegin(c)
-	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1))
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1))
 }
 
 func TestSignInRefusesWithoutUserVerification(t *testing.T) {
 	c, a := signInRig(t)
 	a.noUV = true
 	ceremony, options := signInBegin(c)
-	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1))
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1))
 }
 
 func TestSignInRefusesAnotherAccountsHandle(t *testing.T) {
 	c, a := signInRig(t)
+	a.handle = binary.BigEndian.AppendUint64(nil, 2)
 	ceremony, options := signInBegin(c)
-	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 2))
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1))
 }
 
 func TestSignInRefusesACounterThatGoesBack(t *testing.T) {
@@ -287,7 +291,7 @@ func TestSignInRefusesACounterThatGoesBack(t *testing.T) {
 	signIn := func(counter uint32, status, code int) {
 		t.Helper()
 		ceremony, options := signInBegin(c)
-		c.expect(status, code, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, counter, 1))
+		c.expect(status, code, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, counter))
 	}
 	signIn(5, 200, 200)
 	signIn(3, 400, 10019)
@@ -313,14 +317,14 @@ func TestSignInCountsAgainstTheLoginBudget(t *testing.T) {
 	// a success gives its address a budget of its own: it survives the strangers' being spent
 	v1.ResetLoginLimiters()
 	ceremony, options := signInBegin(c)
-	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1))
+	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1))
 	stranger := c
 	stranger.ip = "10.0.0.9"
 	for i := 0; i < 6; i++ {
 		stranger.do("POST", "/v1/users/passkeys/login/finish", "", map[string]interface{}{"ceremony": "nothing", "credential": map[string]string{}})
 	}
 	ceremony, options = signInBegin(c)
-	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 2, 1))
+	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 2))
 }
 
 func TestSignInForADeletedAccount(t *testing.T) {
@@ -330,14 +334,14 @@ func TestSignInForADeletedAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	ceremony, options := signInBegin(c)
-	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1, 1))
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1))
 }
 
 func TestSignInCeremonyUsedOnce(t *testing.T) {
 	c, a := signInRig(t)
 	// counter 0 (a synced passkey): only the ceremony's single use can refuse the second
 	ceremony, options := signInBegin(c)
-	body := signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 0, 1)
+	body := signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 0)
 	assertOneWins(t, c, body, body)
 }
 
@@ -369,7 +373,7 @@ func TestSignInRacingCeremoniesSameCounter(t *testing.T) {
 	var bodies []map[string]interface{}
 	for i := 0; i < 2; i++ {
 		ceremony, options := signInBegin(c)
-		bodies = append(bodies, signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 5, 1))
+		bodies = append(bodies, signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 5))
 	}
 	assertOneWins(t, c, bodies...)
 }
@@ -377,9 +381,86 @@ func TestSignInRacingCeremoniesSameCounter(t *testing.T) {
 func TestSignInTouchesThePasskey(t *testing.T) {
 	c, a := signInRig(t)
 	ceremony, options := signInBegin(c)
-	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 4, 1))
+	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 4))
 	access, _ := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": passkeyPassword}))
 	if listed := passkeyList(t, c, access); len(listed) != 1 || listed[0]["last_used_at"] == nil {
 		t.Fatalf("last_used_at: %v", listed)
+	}
+}
+
+// Browsers add extension outputs nobody asked for (credProps, from Chrome and Safari among
+// others), and the page hands getClientExtensionResults() on as it is: neither ceremony may fail
+// on them.
+func TestUnaskedExtensionOutputsAreIgnored(t *testing.T) {
+	c, access, _ := passkeyRig(t)
+	a := newAuthenticator(t)
+	a.extensions = map[string]interface{}{"credProps": map[string]interface{}{"rk": true}}
+	register(t, c, access, a, "Phone")
+	ceremony, options := signInBegin(c)
+	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1))
+}
+
+// storedPasskey is a's row, as the service keeps it.
+func storedPasskey(t *testing.T, a *authenticator) model2.PasskeyDBModel {
+	t.Helper()
+	p, found := service.MyService.User().PasskeyByCredential(passkeyHost, a.id)
+	if !found {
+		t.Fatal("the passkey is not stored")
+	}
+	return p
+}
+
+// A synced passkey (iCloud Keychain, Google Password Manager) can be backed up and is: BE and BS
+// at registration and at every sign-in, and its counter stays at 0.
+func TestSignInWithASyncedPasskey(t *testing.T) {
+	c, access, _ := passkeyRig(t)
+	a := newAuthenticator(t)
+	a.backupEligible, a.backedUp = true, true
+	register(t, c, access, a, "Phone")
+	if p := storedPasskey(t, a); !p.BackupEligible || !p.BackupState {
+		t.Fatalf("the backup flags: %+v", p)
+	}
+	for i := 0; i < 2; i++ {
+		ceremony, options := signInBegin(c)
+		c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 0))
+	}
+}
+
+// A passkey made before its first backup is backed up later: BS goes from 0 to 1, BE stays 1.
+// It is the same passkey.
+func TestSignInAfterThePasskeyIsBackedUp(t *testing.T) {
+	c, access, _ := passkeyRig(t)
+	a := newAuthenticator(t)
+	a.backupEligible = true
+	register(t, c, access, a, "Phone")
+	a.backedUp = true
+	ceremony, options := signInBegin(c)
+	c.expect(200, 200, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 0))
+}
+
+// Whether a passkey can be backed up is fixed when it is made: an answer that says otherwise is
+// refused, both ways.
+func TestSignInRefusesAChangedBackupEligibility(t *testing.T) {
+	c, access, _ := passkeyRig(t)
+	synced, local := newAuthenticator(t), newAuthenticator(t)
+	synced.backupEligible = true
+	register(t, c, access, synced, "Phone")
+	register(t, c, access, local, "Key")
+	synced.backupEligible = false
+	local.backupEligible = true
+	for _, a := range []*authenticator{synced, local} {
+		ceremony, options := signInBegin(c)
+		c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, passkeyOrigin, passkeyHost, 1))
+	}
+}
+
+// The origin is matched exactly: a page on a subdomain cannot use an answer signed for the
+// box's own name, and the refusal leaves the passkey as it was.
+func TestSignInRefusesTheOriginOfASubdomain(t *testing.T) {
+	c, a := signInRig(t)
+	ceremony, options := signInBegin(c)
+	c.expect(400, 10019, "POST", "/v1/users/passkeys/login/finish", "", signInBody(t, a, ceremony, options, "https://app.nas.exemple.fr", passkeyHost, 1))
+	if p := storedPasskey(t, a); p.SignCount != 0 || p.LastUsedAt != nil {
+		t.Fatalf("a refused answer touched the passkey: %+v", p)
 	}
 }

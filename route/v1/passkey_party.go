@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
@@ -35,6 +36,9 @@ func passkeyParty(origin string) (*webauthn.WebAuthn, string, error) {
 		RPID:          host,
 		RPDisplayName: "ReCasaOS",
 		RPOrigins:     []string{origin},
+		// no extension is asked for, but browsers add outputs of their own (credProps) and the page
+		// hands them on as they are: the default, Reject, would fail every ceremony on them
+		ExtensionsUnsolicitedOutputPolicy: protocol.UnsolicitedOutputPolicyIgnore,
 	})
 	if err != nil {
 		return nil, "", err

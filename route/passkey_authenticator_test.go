@@ -15,14 +15,44 @@ import (
 )
 
 // authenticator is a simulated passkey: one ES256 key and one credential id. It builds the
-// JSON a browser hands back from navigator.credentials.create(), with "none" attestation.
-// Sign-in tests can extend it with an assertion built on the same key.
+// JSON a browser hands back from navigator.credentials.create(), with "none" attestation, and
+// from navigator.credentials.get(), signed with the same key.
 type authenticator struct {
 	key    *ecdsa.PrivateKey
 	id     []byte
 	aaguid []byte
+	// handle is the user.id of the registration options: kept by create, handed back by get
+	handle []byte
 	// noUV makes it answer without the user-verified flag
 	noUV bool
+	// the BE and BS flags: a synced passkey (iCloud Keychain, Google Password Manager) sets both
+	backupEligible, backedUp bool
+	// extensions is the clientExtensionResults the browser adds to its answer, asked or not
+	extensions map[string]interface{}
+}
+
+// flags is the authenticator data flags byte: user present, and the others as a is set.
+func (a *authenticator) flags(f byte) byte {
+	f |= 0x01
+	if !a.noUV {
+		f |= 0x04
+	}
+	if a.backupEligible {
+		f |= 0x08
+	}
+	if a.backedUp {
+		f |= 0x10
+	}
+	return f
+}
+
+// answer is the PublicKeyCredential JSON of a, with the browser's extension outputs if any.
+func (a *authenticator) answer(response map[string]interface{}) map[string]interface{} {
+	out := map[string]interface{}{"id": b64.EncodeToString(a.id), "rawId": b64.EncodeToString(a.id), "type": "public-key", "response": response}
+	if a.extensions != nil {
+		out["clientExtensionResults"] = a.extensions
+	}
+	return out
 }
 
 func newAuthenticator(t *testing.T) *authenticator {
@@ -51,12 +81,13 @@ func (a *authenticator) create(t *testing.T, options map[string]interface{}, ori
 	if err != nil {
 		t.Fatal(err)
 	}
-	rpHash := sha256.Sum256([]byte(rpID))
-	flags := byte(0x45) // user present, user verified, attested data
-	if a.noUV {
-		flags = 0x41
+	user, _ := options["user"].(map[string]interface{})
+	userID, _ := user["id"].(string)
+	if a.handle, err = b64.DecodeString(userID); err != nil || len(a.handle) == 0 {
+		t.Fatalf("user.id of the options: %v", options["user"])
 	}
-	authData := append(rpHash[:], flags)
+	rpHash := sha256.Sum256([]byte(rpID))
+	authData := append(rpHash[:], a.flags(0x40)) // with attested credential data
 	authData = binary.BigEndian.AppendUint32(authData, 0)
 	authData = append(authData, a.aaguid...)
 	authData = binary.BigEndian.AppendUint16(authData, uint16(len(a.id)))
@@ -66,41 +97,31 @@ func (a *authenticator) create(t *testing.T, options map[string]interface{}, ori
 		t.Fatal(err)
 	}
 	clientData, _ := json.Marshal(map[string]interface{}{"type": "webauthn.create", "challenge": options["challenge"], "origin": origin})
-	return map[string]interface{}{
-		"id": b64.EncodeToString(a.id), "rawId": b64.EncodeToString(a.id), "type": "public-key",
-		"response": map[string]interface{}{
-			"attestationObject": b64.EncodeToString(attestation),
-			"clientDataJSON":    b64.EncodeToString(clientData),
-		},
-	}
+	return a.answer(map[string]interface{}{
+		"attestationObject": b64.EncodeToString(attestation),
+		"clientDataJSON":    b64.EncodeToString(clientData),
+	})
 }
 
 // get answers the options of a sign-in (the "options" of login/begin), as a page served from
 // origin would: authenticatorData || SHA-256(clientDataJSON) signed with the key, a signature
-// counter of counter, and the account's user handle.
-func (a *authenticator) get(t *testing.T, options map[string]interface{}, origin, rpID string, counter uint32, userID int) map[string]interface{} {
+// counter of counter, and the user handle create kept.
+func (a *authenticator) get(t *testing.T, options map[string]interface{}, origin, rpID string, counter uint32) map[string]interface{} {
 	t.Helper()
 	rpHash := sha256.Sum256([]byte(rpID))
-	flags := byte(0x05) // user present, user verified
-	if a.noUV {
-		flags = 0x01
-	}
-	authData := binary.BigEndian.AppendUint32(append(rpHash[:], flags), counter)
+	authData := binary.BigEndian.AppendUint32(append(rpHash[:], a.flags(0)), counter)
 	clientData, _ := json.Marshal(map[string]interface{}{"type": "webauthn.get", "challenge": options["challenge"], "origin": origin})
 	hash := sha256.Sum256(clientData)
 	sig, err := ecdsa.SignASN1(rand.Reader, a.key, sha256Sum(append(append([]byte{}, authData...), hash[:]...)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return map[string]interface{}{
-		"id": b64.EncodeToString(a.id), "rawId": b64.EncodeToString(a.id), "type": "public-key",
-		"response": map[string]interface{}{
-			"authenticatorData": b64.EncodeToString(authData),
-			"clientDataJSON":    b64.EncodeToString(clientData),
-			"signature":         b64.EncodeToString(sig),
-			"userHandle":        b64.EncodeToString(binary.BigEndian.AppendUint64(nil, uint64(userID))),
-		},
-	}
+	return a.answer(map[string]interface{}{
+		"authenticatorData": b64.EncodeToString(authData),
+		"clientDataJSON":    b64.EncodeToString(clientData),
+		"signature":         b64.EncodeToString(sig),
+		"userHandle":        b64.EncodeToString(a.handle),
+	})
 }
 
 func sha256Sum(b []byte) []byte { h := sha256.Sum256(b); return h[:] }
