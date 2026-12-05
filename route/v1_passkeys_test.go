@@ -184,3 +184,30 @@ func TestDeletingAPasskeyEndsTheOtherSessions(t *testing.T) {
 		t.Fatalf("the new refresh token: %d, want 200", status)
 	}
 }
+
+// Every 10019 below must come from the check it names: the ceremony, the account and the
+// credential are all good.
+func TestRegisterChecksWhatTheAuthenticatorSigned(t *testing.T) {
+	c, access, _ := passkeyRig(t)
+	finish := func(origin string, mutate func(*authenticator), answerOrigin, answerRP string) {
+		t.Helper()
+		begin := c.expect(200, 200, "POST", "/v1/users/current/passkeys/register/begin", access, map[string]string{"password": passkeyPassword})
+		options, _ := begin["options"].(map[string]interface{})
+		a := newAuthenticator(t)
+		if mutate != nil {
+			mutate(a)
+		}
+		c.origin = origin
+		c.expect(400, 10019, "POST", "/v1/users/current/passkeys/register/finish", access, map[string]interface{}{
+			"ceremony": begin["ceremony"], "name": "Phone", "credential": a.create(t, options, answerOrigin, answerRP),
+		})
+		c.origin = passkeyOrigin
+	}
+	finish(passkeyOrigin, nil, "https://evil.example", passkeyHost)                             // clientData origin
+	finish(passkeyOrigin, nil, passkeyOrigin, "evil.example")                                   // rpIdHash
+	finish("https://other.exemple.fr", nil, "https://other.exemple.fr", "other.exemple.fr")     // ceremony of another domain
+	finish(passkeyOrigin, func(a *authenticator) { a.noUV = true }, passkeyOrigin, passkeyHost) // userVerification: required
+	if n := len(passkeyList(t, c, access)); n != 0 {
+		t.Fatalf("%d passkeys stored by refused answers", n)
+	}
+}

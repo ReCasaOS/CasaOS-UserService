@@ -21,6 +21,8 @@ type authenticator struct {
 	key    *ecdsa.PrivateKey
 	id     []byte
 	aaguid []byte
+	// noUV makes it answer without the user-verified flag
+	noUV bool
 }
 
 func newAuthenticator(t *testing.T) *authenticator {
@@ -50,7 +52,11 @@ func (a *authenticator) create(t *testing.T, options map[string]interface{}, ori
 		t.Fatal(err)
 	}
 	rpHash := sha256.Sum256([]byte(rpID))
-	authData := append(rpHash[:], 0x45) // user present, user verified, attested data
+	flags := byte(0x45) // user present, user verified, attested data
+	if a.noUV {
+		flags = 0x41
+	}
+	authData := append(rpHash[:], flags)
 	authData = binary.BigEndian.AppendUint32(authData, 0)
 	authData = append(authData, a.aaguid...)
 	authData = binary.BigEndian.AppendUint16(authData, uint16(len(a.id)))
