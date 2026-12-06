@@ -960,11 +960,14 @@ func GetUserStatus(ctx echo.Context) error {
 		data["key"] = key
 		data["initialized"] = false
 	}
-	gpus, err := external.NvidiaGPUInfoList()
+	gpuCount, err := nvidiaGPUCount(func() (int, error) {
+		gpus, err := external.NvidiaGPUInfoList()
+		return len(gpus), err
+	})
 	if err != nil {
 		logger.Error("NvidiaGPUInfoList error", zap.Error(err))
 	}
-	data["gpus"] = len(gpus)
+	data["gpus"] = gpuCount
 	// which login page to show: the login page asks before anybody signs in
 	data["login_style"] = LoginStyle()
 	return ctx.JSON(common_err.SUCCESS,
