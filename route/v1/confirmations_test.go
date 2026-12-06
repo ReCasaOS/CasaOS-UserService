@@ -9,12 +9,12 @@ import (
 
 func TestConfirmationsAreTakenOnce(t *testing.T) {
 	s := newConfirmations()
-	id := s.put(7, byPasskey)
+	id := s.put(7, 3, byPasskey)
 	if len(id) != 22 { // 16 random bytes, base64url without padding
 		t.Fatalf("id %q", id)
 	}
 	got, ok := s.take(id)
-	if !ok || got.userID != 7 || got.how != byPasskey {
+	if !ok || got.userID != 7 || got.sessionVersion != 3 || got.how != byPasskey {
 		t.Fatalf("first take: %+v %v", got, ok)
 	}
 	if _, ok := s.take(id); ok {
@@ -23,7 +23,7 @@ func TestConfirmationsAreTakenOnce(t *testing.T) {
 	if _, ok := s.take(""); ok {
 		t.Fatal("an empty id was taken")
 	}
-	if s.put(7, byRecoveryCode) == s.put(7, byRecoveryCode) {
+	if s.put(7, 0, byRecoveryCode) == s.put(7, 0, byRecoveryCode) {
 		t.Fatal("two confirmations share an id")
 	}
 }
@@ -32,7 +32,7 @@ func TestConfirmationsExpire(t *testing.T) {
 	s := newConfirmations()
 	now := time.Now()
 	s.now = func() time.Time { return now }
-	early, late := s.put(1, byPasskey), s.put(1, byPasskey)
+	early, late := s.put(1, 0, byPasskey), s.put(1, 0, byPasskey)
 	now = now.Add(confirmationTTL - time.Second)
 	if _, ok := s.take(early); !ok {
 		t.Fatal("taken away before its five minutes")
@@ -45,9 +45,9 @@ func TestConfirmationsExpire(t *testing.T) {
 
 func TestConfirmationsAreCapped(t *testing.T) {
 	s := newConfirmations()
-	first, second := s.put(1, byPasskey), s.put(1, byPasskey)
+	first, second := s.put(1, 0, byPasskey), s.put(1, 0, byPasskey)
 	for i := 2; i < maxConfirmations+1; i++ { // 1001 in all
-		s.put(1, byPasskey)
+		s.put(1, 0, byPasskey)
 	}
 	if len(s.byID) != maxConfirmations {
 		t.Fatalf("size %d", len(s.byID))
@@ -62,7 +62,7 @@ func TestConfirmationsAreCapped(t *testing.T) {
 
 func TestConfirmationTakeIsRaceFree(t *testing.T) {
 	s := newConfirmations()
-	id := s.put(1, byPasskey)
+	id := s.put(1, 0, byPasskey)
 	var wins int32
 	var wg sync.WaitGroup
 	for i := 0; i < 100; i++ {

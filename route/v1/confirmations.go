@@ -20,11 +20,12 @@ const (
 )
 
 // confirmation is the owner proved a moment ago by a passkey or a recovery code: it stands
-// for the password once, on the account it was made for.
+// for the password once, on the account it was made for, while the sessions it was made in last.
 type confirmation struct {
-	userID  int
-	how     string
-	expires time.Time
+	userID         int
+	sessionVersion int64 // the account's, when it was made
+	how            string
+	expires        time.Time
 }
 
 // confirmationStore keeps confirmations as ceremonies keeps challenges: in memory, single use,
@@ -42,7 +43,7 @@ func newConfirmations() *confirmationStore {
 
 var confirmations = newConfirmations()
 
-func (s *confirmationStore) put(userID int, how string) string {
+func (s *confirmationStore) put(userID int, sessionVersion int64, how string) string {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		panic(err)
@@ -61,7 +62,7 @@ func (s *confirmationStore) put(userID int, how string) string {
 		delete(s.byID, s.order[0])
 		s.order = s.order[1:]
 	}
-	s.byID[id] = confirmation{userID: userID, how: how, expires: now.Add(confirmationTTL)}
+	s.byID[id] = confirmation{userID: userID, sessionVersion: sessionVersion, how: how, expires: now.Add(confirmationTTL)}
 	s.order = append(s.order, id)
 	return id
 }
@@ -78,16 +79,19 @@ func (s *confirmationStore) take(id string) (confirmation, bool) {
 }
 
 // proveOwner is whether a request proves the owner of user, by its password or by a
-// confirmation; exactly one of the two. code is 0 when it does, and how says by what. The
-// confirmation is spent whatever the answer. The limiter is the caller's.
+// confirmation; exactly one of the two. code is 0 when it does, and how says by what. A
+// confirmation sent alone is spent whatever the answer; one sent with a password is refused
+// (INVALID_PARAMS) and kept. The limiter is the caller's.
 func proveOwner(user model2.UserDBModel, password, token string) (how string, code int) {
 	switch {
 	case (password == "") == (token == ""):
 		return "", common_err.INVALID_PARAMS
 	case token != "":
 		c, live := confirmations.take(token)
-		// a recovery code proves only an account without a password: one set since is the end of it
-		if !live || c.userID != user.Id || (c.how == byRecoveryCode && user.Password != "") {
+		// made in sessions ended since (sessions/end, a passkey deleted, a new password, -ru...):
+		// an intruder's must not outlive the owner's clean-up. And a recovery code proves only an
+		// account without a password: one set since is the end of it
+		if !live || c.userID != user.Id || c.sessionVersion != user.SessionVersion || (c.how == byRecoveryCode && user.Password != "") {
 			return "", common.CONFIRMATION_INVALID
 		}
 		return c.how, 0

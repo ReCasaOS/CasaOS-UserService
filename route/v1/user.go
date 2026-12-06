@@ -284,8 +284,8 @@ func newTokens(user model2.UserDBModel) (system_model.VerifyInformation, error) 
 	return system_model.VerifyInformation{AccessToken: access, RefreshToken: refresh, ExpiresAt: time.Now().Add(3 * time.Hour).Unix()}, nil
 }
 
-// issueTokens mints the access and refresh tokens and builds the login body;
-// shared by /login (2FA off) and /2fa/verify (2FA on).
+// issueTokens mints the access and refresh tokens and builds the login body; shared by every
+// sign-in (/login with 2FA off, /2fa/verify, a passkey, a recovery code) and by goOn.
 func issueTokens(ctx echo.Context, user model2.UserDBModel) error {
 	token, err := newTokens(user)
 	if err != nil {

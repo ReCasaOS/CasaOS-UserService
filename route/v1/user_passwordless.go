@@ -77,10 +77,11 @@ func PostUserRecoveryCodeConfirm(ctx echo.Context) error {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
 	}
 	// a password set back since the first read: the code was a second factor by then
-	if fresh := service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id)); fresh.Id == 0 || fresh.Password != "" {
+	fresh := service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id))
+	if fresh.Id == 0 || fresh.Password != "" {
 		return fail(ctx, common_err.CLIENT_ERROR, common.HAS_PASSWORD)
 	}
-	return ok(ctx, map[string]string{"confirmation": confirmations.put(user.Id, byRecoveryCode)})
+	return ok(ctx, map[string]string{"confirmation": confirmations.put(fresh.Id, fresh.SessionVersion, byRecoveryCode)})
 }
 
 // PostUserPasswordless erases the password: from then on the account signs in with a passkey,

@@ -118,7 +118,7 @@ func PostUserPasskeyBegin(ctx echo.Context) error {
 		return passkeysUnavailable(ctx, err)
 	}
 	// options is the object the browser's PublicKeyCredential.parseCreationOptionsFromJSON takes
-	return ok(ctx, map[string]interface{}{"ceremony": registrations.put(*session, rpID, user.Id), "options": creation.Response})
+	return ok(ctx, map[string]interface{}{"ceremony": registrations.put(*session, rpID, user.Id, user.SessionVersion), "options": creation.Response})
 }
 
 // PostUserPasskeyFinish checks what the authenticator made and stores it.
@@ -143,7 +143,8 @@ func PostUserPasskeyFinish(ctx echo.Context) error {
 	if err != nil {
 		return passkeysUnavailable(ctx, err)
 	}
-	if !live || c.userID != user.Id || c.rpID != rpID {
+	// begun in sessions ended since: a passkey must not be planted from one held over the owner's clean-up
+	if !live || c.userID != user.Id || c.rpID != rpID || c.sessionVersion != user.SessionVersion {
 		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(body.Credential)
@@ -273,7 +274,7 @@ func PostUserPasskeyConfirmBegin(ctx echo.Context) error {
 	if err != nil {
 		return passkeysUnavailable(ctx, err)
 	}
-	return ok(ctx, map[string]interface{}{"ceremony": reauths.put(*session, rpID, user.Id), "options": assertion.Response})
+	return ok(ctx, map[string]interface{}{"ceremony": reauths.put(*session, rpID, user.Id, user.SessionVersion), "options": assertion.Response})
 }
 
 // PostUserPasskeyConfirmFinish checks what the authenticator signed and answers a confirmation,
@@ -325,7 +326,7 @@ func PostUserPasskeyConfirmFinish(ctx echo.Context) error {
 		logger.Warn("passkey confirmation refused: the sign count changed since it was read, or the passkey is gone", counts...)
 		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
 	}
-	return ok(ctx, map[string]string{"confirmation": confirmations.put(user.Id, byPasskey)})
+	return ok(ctx, map[string]string{"confirmation": confirmations.put(user.Id, user.SessionVersion, byPasskey)})
 }
 
 // PostPasskeyLoginBegin starts a sign-in with no account named: the authenticator offers the
@@ -339,7 +340,7 @@ func PostPasskeyLoginBegin(ctx echo.Context) error {
 	if err != nil {
 		return passkeysUnavailable(ctx, err)
 	}
-	return ok(ctx, map[string]interface{}{"ceremony": logins.put(*session, rpID, 0), "options": assertion.Response})
+	return ok(ctx, map[string]interface{}{"ceremony": logins.put(*session, rpID, 0, 0), "options": assertion.Response})
 }
 
 // PostPasskeyLoginFinish signs in with what the authenticator signed. A passkey is the password

@@ -11,6 +11,8 @@ import (
 	v1 "github.com/ReCasaOS/CasaOS-UserService/route/v1"
 	"github.com/ReCasaOS/CasaOS-UserService/service"
 	model2 "github.com/ReCasaOS/CasaOS-UserService/service/model"
+	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/time/rate"
 )
 
 // passwordlessRig is passkeyRig's account with a passkey, then without a password. It
@@ -313,20 +315,20 @@ func TestEverySensitiveRouteTakesAConfirmation(t *testing.T) {
 	for _, route := range routes {
 		t.Run(route.name, func(t *testing.T) {
 			r := newOwnerRig(t)
-			call := func(confirmation string) (int, result) {
+			call := func(confirmation func() string) (int, result) {
 				t.Helper()
 				path, body := route.ready(t, r)
-				body["confirmation"] = confirmation
+				body["confirmation"] = confirmation() // after ready: turning 2FA on ends the sessions, and the confirmations made in them
 				return r.c.do(route.method, path, r.access, body)
 			}
-			token := confirmByPasskey(t, r.c, r.access, r.mine)
-			if status, res := call(token); status != 200 || res.Success != 200 {
+			var token string
+			if status, res := call(func() string { token = confirmByPasskey(t, r.c, r.access, r.mine); return token }); status != 200 || res.Success != 200 {
 				t.Fatalf("a fresh confirmation: %d/%d", status, res.Success)
 			}
-			if status, res := call(token); status != 400 || res.Success != 10023 {
+			if status, res := call(func() string { return token }); status != 400 || res.Success != 10023 {
 				t.Fatalf("the same again: %d/%d", status, res.Success)
 			}
-			if status, res := call(confirmByPasskey(t, r.c, r.other, r.theirs)); status != 400 || res.Success != 10023 {
+			if status, res := call(func() string { return confirmByPasskey(t, r.c, r.other, r.theirs) }); status != 400 || res.Success != 10023 {
 				t.Fatalf("another account's: %d/%d", status, res.Success)
 			}
 
@@ -432,10 +434,12 @@ func TestGoPasswordlessWantsAPasskey(t *testing.T) {
 	saved := register(t, c, access, a, "Phone")
 	c.expect(400, 10023, "POST", "/v1/users/current/passwordless", access, map[string]string{"password": passkeyPassword})
 
-	// the passkey goes between the confirmation and the activation
+	// the passkey goes between the confirmation and the activation, in a race: deleted from the
+	// panel, it would have ended the sessions and the confirmation with them (10023)
 	confirmation := confirmByPasskey(t, c, access, a)
-	data := c.expect(200, 200, "DELETE", "/v1/users/current/passkeys/"+itoa(saved["id"]), access, map[string]string{"password": passkeyPassword})
-	access, _ = tokens(t, data)
+	if err := service.MyService.User().DeletePasskey(1, int(saved["id"].(float64))); err != nil {
+		t.Fatal(err)
+	}
 	c.expect(400, 10020, "POST", "/v1/users/current/passwordless", access, map[string]string{"confirmation": confirmation})
 	if cur := c.expect(200, 200, "GET", "/v1/users/current", access, nil); cur["has_password"] != true {
 		t.Fatalf("current: %v", cur)
@@ -529,13 +533,20 @@ func TestTheLastPasskeyStays(t *testing.T) {
 	}
 }
 
-func TestResetGivesAPasswordBack(t *testing.T) {
-	_, users, _, _, _ := passwordlessRig(t)
+// resetAsRu is what `-ru` does to account 1, from the box's console: a new password, no 2FA,
+// no recovery code, no passkey, every session ended.
+func resetAsRu(t *testing.T, users service.UserService) {
+	t.Helper()
 	user := users.GetUserAllInfoById("1")
 	user.Password, user.TotpSecret, user.TotpEnabled, user.TotpLastStep, user.RecoveryCodes = encryption.HashPassword("fresh"), "", false, 0, nil
 	if _, err := users.ResetUserCredentials(user); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestResetGivesAPasswordBack(t *testing.T) {
+	_, users, _, _, _ := passwordlessRig(t)
+	resetAsRu(t, users)
 	got := users.GetUserAllInfoById("1")
 	if got.Password == "" || len(got.RecoveryCodes) != 0 || len(users.ListPasskeys(1)) != 0 {
 		t.Fatalf("after the reset: %+v", got)
@@ -547,4 +558,118 @@ func TestRecoveryCodeTypedAnyWayConfirms(t *testing.T) {
 	for _, typed := range []string{" " + strings.ToUpper(codes[0]) + " ", strings.ReplaceAll(codes[1], "-", "")} {
 		c.expect(200, 200, "POST", "/v1/users/current/recovery-codes/confirm", access, map[string]string{"recovery_code": typed})
 	}
+}
+
+// sessionEnds are the changes that end every session of passwordlessRig's account: from the
+// panel, and from the box's console (-ru), which runs apart from the service.
+var sessionEnds = []struct {
+	name string
+	end  func(t *testing.T, c client, access string, a *authenticator)
+}{
+	{"sessions/end", func(t *testing.T, c client, access string, a *authenticator) {
+		c.expect(200, 200, "POST", "/v1/users/current/sessions/end", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+	}},
+	{"a passkey deleted", func(t *testing.T, c client, access string, a *authenticator) {
+		spare := registerWith(t, c, access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)}, newAuthenticator(t), "Spare")
+		c.expect(200, 200, "DELETE", "/v1/users/current/passkeys/"+itoa(spare["id"]), access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+	}},
+	{"-ru", func(t *testing.T, _ client, _ string, _ *authenticator) { resetAsRu(t, service.MyService.User()) }},
+}
+
+// A confirmation is made in the sessions of its moment: once they are ended, it is no use, even
+// to the access token that made it (which outlives them up to 3 hours), or a planted passkey
+// would keep one ready to plant itself again after the owner's clean-up.
+func TestAConfirmationEndsWithTheSessions(t *testing.T) {
+	for _, e := range sessionEnds {
+		t.Run(e.name, func(t *testing.T) {
+			c, _, a, access, codes := passwordlessRig(t)
+			byPasskey := confirmByPasskey(t, c, access, a)
+			byCode, _ := c.expect(200, 200, "POST", "/v1/users/current/recovery-codes/confirm", access, map[string]string{"recovery_code": codes[0]})["confirmation"].(string)
+			e.end(t, c, access, a)
+			for _, held := range []string{byPasskey, byCode} {
+				c.expect(400, 10023, "POST", "/v1/users/current/sessions/end", access, map[string]string{"confirmation": held})
+			}
+		})
+	}
+}
+
+// A registration begun in the sessions of its moment cannot be finished once they are ended.
+func TestABegunRegistrationEndsWithTheSessions(t *testing.T) {
+	for _, e := range sessionEnds {
+		t.Run(e.name, func(t *testing.T) {
+			c, _, a, access, _ := passwordlessRig(t)
+			begin := c.expect(200, 200, "POST", "/v1/users/current/passkeys/register/begin", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+			options, _ := begin["options"].(map[string]interface{})
+			e.end(t, c, access, a)
+			// a good answer, from the page the ceremony was begun on: only the ended sessions refuse it
+			c.expect(400, 10019, "POST", "/v1/users/current/passkeys/register/finish", access, map[string]interface{}{
+				"ceremony": begin["ceremony"], "name": "Planted", "credential": newAuthenticator(t).create(t, options, passkeyOrigin, passkeyHost),
+			})
+			for _, p := range passkeyList(t, c, access) {
+				if p["name"] == "Planted" {
+					t.Fatalf("stored: %v", p)
+				}
+			}
+		})
+	}
+}
+
+// The account's own budget, beside the strangers' one: 5 wrong codes, then 429, at either door.
+func TestTheAccountBudgetGuardsTheRecoveryCodes(t *testing.T) {
+	users, c := newRig(t)
+	users.CreateUser(model2.UserDBModel{Username: "admin", Password: encryption.HashPassword(passkeyPassword), Role: "admin"})
+	c.origin = passkeyOrigin
+	access, _ := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": passkeyPassword}))
+	register(t, c, access, newAuthenticator(t), "Phone")
+	// one cheap code: each wrong one is checked against every code left, and seven at the real cost
+	// take longer under -race than the refill below (one every 12 s)
+	one, _ := bcrypt.GenerateFromPassword([]byte("abcde-fghij"), bcrypt.MinCost)
+	if err := users.GoPasswordless(1, []string{string(one)}); err != nil {
+		t.Fatal(err)
+	}
+	saved := v1.UserLimit
+	t.Cleanup(func() { v1.UserLimit = saved; v1.ResetUserLimiters() })
+	v1.UserLimit = rate.Every(time.Minute / 5)
+	for _, call := range []struct {
+		path, token string
+		body        map[string]string
+	}{
+		{"/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": "aaaaa-aaaaa"}},
+		{"/v1/users/current/recovery-codes/confirm", access, map[string]string{"recovery_code": "aaaaa-aaaaa"}},
+	} {
+		v1.ResetUserLimiters()
+		for i := 0; i < 5; i++ {
+			c.expect(400, 10015, "POST", call.path, call.token, call.body)
+		}
+		c.expect(429, 10012, "POST", call.path, call.token, call.body)
+	}
+}
+
+// A recovery code stands for the password the account no longer has: its confirmation is taken
+// to add a passkey, remove one and regenerate the codes, as it is for the password and
+// sessions/end (above).
+func TestARecoveryCodeConfirmsTheOtherChanges(t *testing.T) {
+	c, _, _, access, codes := passwordlessRig(t)
+	byCode := func(code string) map[string]string {
+		t.Helper()
+		id, _ := c.expect(200, 200, "POST", "/v1/users/current/recovery-codes/confirm", access, map[string]string{"recovery_code": code})["confirmation"].(string)
+		return map[string]string{"confirmation": id}
+	}
+	// each made right before its use: deleting a passkey ends the sessions, and the confirmations made in them
+	spare := registerWith(t, c, access, byCode(codes[0]), newAuthenticator(t), "Spare")
+	c.expect(200, 200, "DELETE", "/v1/users/current/passkeys/"+itoa(spare["id"]), access, byCode(codes[1]))
+	codesOf(t, c.expect(200, 200, "POST", "/v1/users/current/recovery-codes", access, byCode(codes[2])))
+}
+
+// A confirmation ceremony is answered from the domain it was begun on, even by a passkey of the
+// account made for the other one.
+func TestConfirmFinishOnAnotherDomain(t *testing.T) {
+	c, access, _ := passkeyRig(t)
+	register(t, c, access, newAuthenticator(t), "Phone")
+	elsewhere := newAuthenticator(t)
+	registerOn(t, c, access, elsewhere, elsewhereOrigin, elsewhereHost)
+	ceremony, options := confirmBegin(t, c, access)
+	there := c
+	there.origin = elsewhereOrigin
+	there.expect(400, 10019, "POST", "/v1/users/current/passkeys/confirm/finish", access, signInBody(t, elsewhere, ceremony, options, elsewhereOrigin, elsewhereHost, 1))
 }
