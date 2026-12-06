@@ -95,6 +95,10 @@ func TestLeavePasswordless(t *testing.T) {
 		t.Fatal("not left")
 	}
 	got := u.GetUserAllInfoById(itoa(a.Id))
+	var isNull bool
+	if err := u.(*userService).db.Raw("SELECT recovery_codes IS NULL FROM o_users WHERE id = ?", a.Id).Scan(&isNull).Error; err != nil || !isNull {
+		t.Fatalf("recovery_codes is not SQL NULL (err %v)", err)
+	}
 	if got.Password != "new" || len(got.RecoveryCodes) != 0 || got.SessionVersion != before.SessionVersion+1 {
 		t.Fatalf("after: %+v", got)
 	}
@@ -103,8 +107,13 @@ func TestLeavePasswordless(t *testing.T) {
 func TestReplaceRecoveryCodes(t *testing.T) {
 	u := fileService(t)
 	a := u.CreateUser(model.UserDBModel{Username: "a", Password: "pw"})
-	if u.ReplaceRecoveryCodes(a.Id, eight()) { // only a passwordless account has them here
-		t.Fatal("replaced the codes of an account with a password")
+	if u.ReplaceRecoveryCodes(a.Id, eight()) { // a password and no 2FA: no codes to replace
+		t.Fatal("replaced the codes of an account with a password and no 2FA")
+	}
+	f := u.CreateUser(model.UserDBModel{Username: "f", Password: "pw", TotpSecret: "S", TotpEnabled: true})
+	hf, _ := bcrypt.GenerateFromPassword([]byte("wxyz5678"), bcrypt.MinCost)
+	if !u.ReplaceRecoveryCodes(f.Id, []string{string(hf)}) || !u.UseRecoveryCode(f.Id, "wxyz5678") {
+		t.Fatal("an account with 2FA active could not get new codes")
 	}
 	addKey(t, u, a.Id, "c1")
 	if err := u.GoPasswordless(a.Id, eight()); err != nil {
@@ -165,10 +174,15 @@ func TestActivationAndDeletionNeverLeaveNothing(t *testing.T) {
 		a := u.CreateUser(model.UserDBModel{Username: "u" + itoa(i), Password: "pw"})
 		k := addKey(t, u, a.Id, "c"+itoa(i))
 		var wg sync.WaitGroup
+		var errGo, errDel error
 		wg.Add(2)
-		go func() { defer wg.Done(); _ = u.GoPasswordless(a.Id, eight()) }()
-		go func() { defer wg.Done(); _ = u.DeletePasskey(a.Id, k.Id) }() // may also fail on a busy database: the invariant is what counts
+		go func() { defer wg.Done(); errGo = u.GoPasswordless(a.Id, eight()) }()
+		go func() { defer wg.Done(); errDel = u.DeletePasskey(a.Id, k.Id) }()
 		wg.Wait()
+		// exactly one wins; the loser is refused by its own condition (anything else, a busy database included, fails the test)
+		if (errGo == nil) == (errDel == nil) || (errGo != nil && !errors.Is(errGo, ErrNoPasskey)) || (errDel != nil && !errors.Is(errDel, ErrLastPasskey)) {
+			t.Fatalf("round %d: GoPasswordless %v, DeletePasskey %v", i, errGo, errDel)
+		}
 		if got := u.GetUserAllInfoById(itoa(a.Id)); got.Password == "" && u.PasskeyCount(a.Id) == 0 {
 			t.Fatalf("round %d: no password and no passkey", i)
 		}

@@ -20,7 +20,8 @@ var (
 	ErrLastPasskey = errors.New("passkey: the last way in of a passwordless account")
 )
 
-// jsonList is what the json serializer of the column stores, for a raw statement.
+// jsonList is what the json serializer of the column stores for a list, for a raw statement
+// (an empty column is SQL NULL, as -ru leaves it: write NULL, not jsonList(nil)).
 func jsonList(hashes []string) string {
 	b, _ := json.Marshal(hashes)
 	return string(b)
@@ -51,12 +52,12 @@ func (u *userService) GoPasswordless(id int, hashes []string) error {
 // LeavePasswordless gives a passwordless account a password; the codes it had go with it, as
 // after -ru.
 func (u *userService) LeavePasswordless(id int, hash string) bool {
-	return changedOne("leave passwordless", u.db.Exec("UPDATE o_users SET password = ?, recovery_codes = ?, session_version = session_version + 1 WHERE id = ? AND password = ''", hash, jsonList(nil), id))
+	return changedOne("leave passwordless", u.db.Exec("UPDATE o_users SET password = ?, recovery_codes = NULL, session_version = session_version + 1 WHERE id = ? AND password = ''", hash, id))
 }
 
-// ReplaceRecoveryCodes stores new codes for a passwordless account.
+// ReplaceRecoveryCodes stores new codes for an account that has no password, or whose 2FA is on.
 func (u *userService) ReplaceRecoveryCodes(id int, hashes []string) bool {
-	return changedOne("replace recovery codes", u.db.Exec("UPDATE o_users SET recovery_codes = ? WHERE id = ? AND password = ''", jsonList(hashes), id))
+	return changedOne("replace recovery codes", u.db.Exec("UPDATE o_users SET recovery_codes = ? WHERE id = ? AND (password = '' OR totp_enabled = ?)", jsonList(hashes), id, true))
 }
 
 // DeletePasskey removes a passkey, unless it is the last way in of an account without a
