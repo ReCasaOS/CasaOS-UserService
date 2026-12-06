@@ -53,3 +53,29 @@ func PostUserRecoveryLogin(ctx echo.Context) error {
 	signedInFrom(ctx.RealIP())
 	return issueTokens(ctx, user)
 }
+
+// PostUserRecoveryCodeConfirm spends a recovery code of a passwordless account for a
+// confirmation: what stands for the password it no longer has. With a password, the codes
+// are a second factor, never a proof of the owner. It draws on the per-user budget.
+func PostUserRecoveryCodeConfirm(ctx echo.Context) error {
+	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
+	if user.Id == 0 {
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.USER_NOT_EXIST)
+	}
+	if user.Password != "" {
+		return fail(ctx, common_err.CLIENT_ERROR, common.HAS_PASSWORD)
+	}
+	json := make(map[string]string)
+	ctx.Bind(&json)
+	if !userLimiter(user.Id).Allow() {
+		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
+	}
+	if !service.MyService.User().UseRecoveryCode(user.Id, json["recovery_code"]) {
+		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
+	}
+	// a password set back since the first read: the code was a second factor by then
+	if fresh := service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id)); fresh.Id == 0 || fresh.Password != "" {
+		return fail(ctx, common_err.CLIENT_ERROR, common.HAS_PASSWORD)
+	}
+	return ok(ctx, map[string]string{"confirmation": confirmations.put(user.Id, byRecoveryCode)})
+}

@@ -460,9 +460,8 @@ func PutUserPassword(ctx echo.Context) error {
 	id := ctx.Request().Header.Get("user_id")
 	json := make(map[string]string)
 	ctx.Bind(&json)
-	oldPwd := json["old_password"]
 	pwd := json["password"]
-	if len(oldPwd) == 0 || len(pwd) == 0 {
+	if len(pwd) == 0 {
 		return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.INVALID_PARAMS, Message: common_err.GetMsg(common_err.INVALID_PARAMS)})
 	}
 	user := service.MyService.User().GetUserAllInfoById(id)
@@ -476,8 +475,9 @@ func PutUserPassword(ctx echo.Context) error {
 	if !userLimiter(-user.Id).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-	if !passwordMatches(user.Password, oldPwd) {
-		return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.PWD_INVALID_OLD, Message: common_err.GetMsg(common_err.PWD_INVALID_OLD)})
+	// the old password, or a confirmation in its place
+	if _, code := proveOwner(user, json["old_password"], json["confirmation"]); code != 0 {
+		return fail(ctx, common_err.CLIENT_ERROR, code)
 	}
 	user.Password = encryption.HashPassword(pwd)
 	if err := service.MyService.User().UpdateUserPassword(user); err != nil {

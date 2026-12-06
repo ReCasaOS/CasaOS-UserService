@@ -37,6 +37,7 @@ func newCeremonies() *ceremonies {
 var (
 	registrations = newCeremonies()
 	logins        = newCeremonies()
+	reauths       = newCeremonies() // a signed-in owner confirming with a passkey
 )
 
 func (c *ceremonies) put(s webauthn.SessionData, rpID string, userID int) string {
