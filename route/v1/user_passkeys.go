@@ -230,8 +230,11 @@ func DeleteUserPasskey(ctx echo.Context) error {
 	if !passwordMatches(user.Password, body["password"]) {
 		return fail(ctx, common_err.CLIENT_ERROR, common_err.PWD_INVALID_OLD)
 	}
-	if !service.MyService.User().DeletePasskey(user.Id, id) {
-		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_NOT_FOUND)
+	if err := service.MyService.User().DeletePasskey(user.Id, id); err != nil {
+		if errors.Is(err, service.ErrPasskeyNotFound) || errors.Is(err, service.ErrLastPasskey) { // the last-passkey answer comes with the passwordless routes
+			return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_NOT_FOUND)
+		}
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
 	}
 	if err := service.MyService.User().EndSessions(user.Id); err != nil {
 		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)

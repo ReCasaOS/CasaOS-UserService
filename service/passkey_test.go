@@ -43,7 +43,7 @@ func addKey(t *testing.T, u UserService, userID int, cred string) model.PasskeyD
 
 func TestPasskeysBelongToTheirAccount(t *testing.T) {
 	u := passkeyService(t)
-	a := u.CreateUser(model.UserDBModel{Username: "a"})
+	a := u.CreateUser(model.UserDBModel{Username: "a", Password: "pw"}) // without a password its last passkey would stay
 	b := u.CreateUser(model.UserDBModel{Username: "b"})
 	pa := addKey(t, u, a.Id, "ca")
 	addKey(t, u, b.Id, "cb")
@@ -54,7 +54,7 @@ func TestPasskeysBelongToTheirAccount(t *testing.T) {
 	if u.PasskeyCount(a.Id) != 1 {
 		t.Fatal("count of a")
 	}
-	if u.RenamePasskey(b.Id, pa.Id, "stolen") || u.DeletePasskey(b.Id, pa.Id) {
+	if u.RenamePasskey(b.Id, pa.Id, "stolen") || u.DeletePasskey(b.Id, pa.Id) == nil {
 		t.Fatal("b changed a's passkey")
 	}
 	if got := u.ListPasskeys(a.Id); len(got) != 1 || got[0].Name != pa.Name {
@@ -63,7 +63,7 @@ func TestPasskeysBelongToTheirAccount(t *testing.T) {
 	if !u.RenamePasskey(a.Id, pa.Id, "mine") || u.ListPasskeys(a.Id)[0].Name != "mine" {
 		t.Fatal("owner could not rename")
 	}
-	if !u.DeletePasskey(a.Id, pa.Id) || u.PasskeyCount(a.Id) != 0 {
+	if u.DeletePasskey(a.Id, pa.Id) != nil || u.PasskeyCount(a.Id) != 0 {
 		t.Fatal("owner could not delete")
 	}
 }
