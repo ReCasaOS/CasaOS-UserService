@@ -479,7 +479,15 @@ func PutUserPassword(ctx echo.Context) error {
 	if _, code := proveOwner(user, json["old_password"], json["confirmation"]); code != 0 {
 		return fail(ctx, common_err.CLIENT_ERROR, code)
 	}
-	user.Password = encryption.HashPassword(pwd)
+	hash := encryption.HashPassword(pwd)
+	if user.Password == "" { // an account without a password gets one: its recovery codes go
+		if !service.MyService.User().LeavePasswordless(user.Id, hash) {
+			return fail(ctx, common_err.CLIENT_ERROR, common.HAS_PASSWORD)
+		}
+		user.Password = hash
+		return goOn(ctx, user)
+	}
+	user.Password = hash
 	if err := service.MyService.User().UpdateUserPassword(user); err != nil {
 		return ctx.JSON(common_err.SERVICE_ERROR, model.Result{Success: common_err.SERVICE_ERROR, Message: common_err.GetMsg(common_err.SERVICE_ERROR), Data: err.Error()})
 	}

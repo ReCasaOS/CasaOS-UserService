@@ -94,6 +94,8 @@ func InitRouter() http.Handler {
 		v1UsersGroup.POST("/current/passkeys/confirm/begin", v1.PostUserPasskeyConfirmBegin)
 		v1UsersGroup.POST("/current/passkeys/confirm/finish", v1.PostUserPasskeyConfirmFinish)
 		v1UsersGroup.POST("/current/recovery-codes/confirm", v1.PostUserRecoveryCodeConfirm)
+		v1UsersGroup.POST("/current/passwordless", v1.PostUserPasswordless)
+		v1UsersGroup.POST("/current/recovery-codes", v1.PostUserRecoveryCodes)
 
 		// the routes that keep a body or a file read 10 MB at most
 		bodyLimit := echo_middleware.BodyLimit("10M")

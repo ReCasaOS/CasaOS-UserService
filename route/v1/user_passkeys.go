@@ -95,12 +95,13 @@ func PostUserPasskeyBegin(ctx echo.Context) error {
 	if !userLimiter(user.Id).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-	if _, code := proveOwner(user.UserDBModel, body["password"], body["confirmation"]); code != 0 {
-		return fail(ctx, common_err.CLIENT_ERROR, code)
-	}
+	// the page first: an address that cannot hold a passkey must not spend the confirmation
 	party, rpID, err := passkeyParty(ctx.Request().Header.Get("Origin"))
 	if err != nil {
 		return passkeysUnavailable(ctx, err)
+	}
+	if _, code := proveOwner(user.UserDBModel, body["password"], body["confirmation"]); code != 0 {
+		return fail(ctx, common_err.CLIENT_ERROR, code)
 	}
 	exclude := make([]protocol.CredentialDescriptor, 0, len(user.passkeys))
 	for _, p := range user.passkeys {
@@ -228,8 +229,11 @@ func DeleteUserPasskey(ctx echo.Context) error {
 		return fail(ctx, common_err.CLIENT_ERROR, code)
 	}
 	if err := service.MyService.User().DeletePasskey(user.Id, id); err != nil {
-		if errors.Is(err, service.ErrPasskeyNotFound) || errors.Is(err, service.ErrLastPasskey) { // the last-passkey answer comes with the passwordless routes
+		if errors.Is(err, service.ErrPasskeyNotFound) {
 			return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_NOT_FOUND)
+		}
+		if errors.Is(err, service.ErrLastPasskey) {
+			return fail(ctx, common_err.CLIENT_ERROR, common.LAST_PASSKEY)
 		}
 		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
 	}

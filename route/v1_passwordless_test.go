@@ -1,6 +1,7 @@
 package route_test
 
 import (
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -374,4 +375,170 @@ func TestSetupKeepsItsCodeForAWrongPassword(t *testing.T) {
 	c, access, _ := passkeyRig(t)
 	c.expect(400, 10015, "POST", "/v1/users/2fa/setup", access, map[string]string{"password": "wrong"})
 	c.expect(400, 10023, "POST", "/v1/users/2fa/setup", access, map[string]string{"confirmation": "nothing"})
+}
+
+var recoveryCodeShape = regexp.MustCompile(`^[a-z2-7]{5}-[a-z2-7]{5}$`)
+
+func codesOf(t *testing.T, data map[string]interface{}) []string {
+	t.Helper()
+	raw, _ := data["recovery_codes"].([]interface{})
+	if len(raw) != 8 {
+		t.Fatalf("recovery codes: %v", data)
+	}
+	out := make([]string, len(raw))
+	for i, r := range raw {
+		out[i], _ = r.(string)
+		if !recoveryCodeShape.MatchString(out[i]) {
+			t.Fatalf("code %q", out[i])
+		}
+	}
+	return out
+}
+
+// twoFARig is passkeyRig with a passkey and 2FA on; the session and recovery codes are those the
+// enabling handed back.
+func twoFARig(t *testing.T) (c client, access, refresh string, a *authenticator, codes []string) {
+	t.Helper()
+	c, access, _ = passkeyRig(t)
+	a = newAuthenticator(t)
+	register(t, c, access, a, "Phone")
+	secret, _ := c.expect(200, 200, "POST", "/v1/users/2fa/setup", access, map[string]string{"password": passkeyPassword})["secret"].(string)
+	data := c.expect(200, 200, "POST", "/v1/users/2fa/enable", access, map[string]string{"code": codeAt(t, secret, time.Now())})
+	access, refresh = tokens(t, data)
+	return c, access, refresh, a, codesOf(t, data)
+}
+
+func TestGoPasswordless(t *testing.T) {
+	c, access, refresh, a, _ := twoFARig(t) // 2FA on: going passwordless clears it
+	data := c.expect(200, 200, "POST", "/v1/users/current/passwordless", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+	codes := codesOf(t, data)
+	newAccess, newRefresh := tokens(t, data)
+	if status, _ := refreshStatus(c, refresh); status != 401 {
+		t.Fatalf("the old refresh token: %d, want 401", status)
+	}
+	if status, _ := refreshStatus(c, newRefresh); status != 200 {
+		t.Fatalf("the new refresh token: %d, want 200", status)
+	}
+	cur := c.expect(200, 200, "GET", "/v1/users/current", newAccess, nil)
+	if cur["has_password"] != false || cur["totp_enabled"] != false || cur["recovery_codes_left"] != float64(8) {
+		t.Fatalf("current: %v", cur)
+	}
+	c.expect(200, 200, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": codes[0]})
+}
+
+func TestGoPasswordlessWantsAPasskey(t *testing.T) {
+	c, access, _ := passkeyRig(t)
+	a := newAuthenticator(t)
+	saved := register(t, c, access, a, "Phone")
+	c.expect(400, 10023, "POST", "/v1/users/current/passwordless", access, map[string]string{"password": passkeyPassword})
+
+	// the passkey goes between the confirmation and the activation
+	confirmation := confirmByPasskey(t, c, access, a)
+	data := c.expect(200, 200, "DELETE", "/v1/users/current/passkeys/"+itoa(saved["id"]), access, map[string]string{"password": passkeyPassword})
+	access, _ = tokens(t, data)
+	c.expect(400, 10020, "POST", "/v1/users/current/passwordless", access, map[string]string{"confirmation": confirmation})
+	if cur := c.expect(200, 200, "GET", "/v1/users/current", access, nil); cur["has_password"] != true {
+		t.Fatalf("current: %v", cur)
+	}
+}
+
+func TestGoPasswordlessOnce(t *testing.T) {
+	c, _, a, access, _ := passwordlessRig(t)
+	c.expect(400, 10022, "POST", "/v1/users/current/passwordless", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+}
+
+func TestBackToAPassword(t *testing.T) {
+	c, _, a, access, codes := passwordlessRig(t)
+	_, refresh := tokens(t, c.expect(200, 200, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": codes[0]}))
+
+	c.expect(400, 10021, "PUT", "/v1/users/current/password", access, map[string]string{"old_password": passkeyPassword, "password": "battery staple"})
+
+	data := c.expect(200, 200, "PUT", "/v1/users/current/password", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a), "password": "battery staple"})
+	newAccess, _ := tokens(t, data)
+	if status, _ := refreshStatus(c, refresh); status != 401 {
+		t.Fatalf("the old refresh token: %d, want 401", status)
+	}
+	cur := c.expect(200, 200, "GET", "/v1/users/current", newAccess, nil)
+	if cur["has_password"] != true || cur["recovery_codes_left"] != float64(0) {
+		t.Fatalf("current: %v", cur)
+	}
+	c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": "battery staple"})
+}
+
+func TestBackToAPasswordWithARecoveryCode(t *testing.T) {
+	c, _, _, access, codes := passwordlessRig(t)
+	_, refresh := tokens(t, c.expect(200, 200, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": codes[0]}))
+	confirmation, _ := c.expect(200, 200, "POST", "/v1/users/current/recovery-codes/confirm", access, map[string]string{"recovery_code": codes[1]})["confirmation"].(string)
+	data := c.expect(200, 200, "PUT", "/v1/users/current/password", access, map[string]string{"confirmation": confirmation, "password": "battery staple"})
+	newAccess, _ := tokens(t, data)
+	if status, _ := refreshStatus(c, refresh); status != 401 {
+		t.Fatalf("the old refresh token: %d, want 401", status)
+	}
+	if cur := c.expect(200, 200, "GET", "/v1/users/current", newAccess, nil); cur["has_password"] != true || cur["recovery_codes_left"] != float64(0) {
+		t.Fatalf("current: %v", cur)
+	}
+	c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": "battery staple"})
+}
+
+func TestRegenerateRecoveryCodes(t *testing.T) {
+	// without a password: a confirmation
+	c, _, a, access, codes := passwordlessRig(t)
+	fresh := codesOf(t, c.expect(200, 200, "POST", "/v1/users/current/recovery-codes", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)}))
+	c.expect(400, 10015, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": codes[0]})
+	c.expect(200, 200, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": fresh[0]})
+
+	// with 2FA on: the password is enough
+	c, access, _, _, old := twoFARig(t)
+	fresh = codesOf(t, c.expect(200, 200, "POST", "/v1/users/current/recovery-codes", access, map[string]string{"password": passkeyPassword}))
+	verify := func(code string, success int) {
+		t.Helper()
+		pre, _ := c.expect(200, 10014, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": passkeyPassword})["pre_auth_token"].(string)
+		c.expect(map[int]int{200: 200, 10015: 400}[success], success, "POST", "/v1/users/2fa/verify", "", map[string]string{"pre_auth_token": pre, "recovery_code": code})
+	}
+	verify(old[0], 10015)
+	verify(fresh[0], 200)
+
+	// neither passwordless nor 2FA
+	c, access, _ = passkeyRig(t)
+	c.expect(400, 10017, "POST", "/v1/users/current/recovery-codes", access, map[string]string{"password": passkeyPassword})
+}
+
+func TestTheLastPasskeyStays(t *testing.T) {
+	c, _, a, access, _ := passwordlessRig(t)
+	only := passkeyList(t, c, access)[0]
+	path := "/v1/users/current/passkeys/" + itoa(only["id"])
+	c.expect(400, 10024, "DELETE", path, access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+	if n := len(passkeyList(t, c, access)); n != 1 {
+		t.Fatalf("passkeys: %d", n)
+	}
+	// a second one, then the first may go
+	begin := c.expect(200, 200, "POST", "/v1/users/current/passkeys/register/begin", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+	options, _ := begin["options"].(map[string]interface{})
+	c.expect(200, 200, "POST", "/v1/users/current/passkeys/register/finish", access, map[string]interface{}{
+		"ceremony": begin["ceremony"], "name": "Second", "credential": newAuthenticator(t).create(t, options, passkeyOrigin, passkeyHost),
+	})
+	c.expect(200, 200, "DELETE", path, access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+	if n := len(passkeyList(t, c, access)); n != 1 {
+		t.Fatalf("passkeys: %d", n)
+	}
+}
+
+func TestResetGivesAPasswordBack(t *testing.T) {
+	_, users, _, _, _ := passwordlessRig(t)
+	user := users.GetUserAllInfoById("1")
+	user.Password, user.TotpSecret, user.TotpEnabled, user.TotpLastStep, user.RecoveryCodes = encryption.HashPassword("fresh"), "", false, 0, nil
+	if _, err := users.ResetUserCredentials(user); err != nil {
+		t.Fatal(err)
+	}
+	got := users.GetUserAllInfoById("1")
+	if got.Password == "" || len(got.RecoveryCodes) != 0 || len(users.ListPasskeys(1)) != 0 {
+		t.Fatalf("after the reset: %+v", got)
+	}
+}
+
+func TestRecoveryCodeTypedAnyWayConfirms(t *testing.T) {
+	c, _, _, access, codes := passwordlessRig(t)
+	for _, typed := range []string{" " + strings.ToUpper(codes[0]) + " ", strings.ReplaceAll(codes[1], "-", "")} {
+		c.expect(200, 200, "POST", "/v1/users/current/recovery-codes/confirm", access, map[string]string{"recovery_code": typed})
+	}
 }
