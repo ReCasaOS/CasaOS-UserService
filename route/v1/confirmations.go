@@ -86,7 +86,8 @@ func proveOwner(user model2.UserDBModel, password, token string) (how string, co
 		return "", common_err.INVALID_PARAMS
 	case token != "":
 		c, live := confirmations.take(token)
-		if !live || c.userID != user.Id {
+		// a recovery code proves only an account without a password: one set since is the end of it
+		if !live || c.userID != user.Id || (c.how == byRecoveryCode && user.Password != "") {
 			return "", common.CONFIRMATION_INVALID
 		}
 		return c.how, 0

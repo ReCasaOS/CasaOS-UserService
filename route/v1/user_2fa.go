@@ -207,9 +207,6 @@ func PostUser2FADisable(ctx echo.Context) error {
 	if user.Id == 0 {
 		return fail(ctx, common_err.SERVICE_ERROR, common_err.USER_NOT_EXIST)
 	}
-	if !user.TotpEnabled {
-		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
-	}
 	json := make(map[string]string)
 	ctx.Bind(&json)
 	code, password, token := json["code"], json["password"], json["confirmation"]
@@ -219,13 +216,20 @@ func PostUser2FADisable(ctx echo.Context) error {
 	if !userLimiter(user.Id).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-
+	// the proof before the state: of two requests carrying one confirmation, the second is
+	// refused on it, whatever the first one changed
+	if code == "" {
+		if c := proveOwner2FA(user, password, token); c != 0 {
+			return fail(ctx, common_err.CLIENT_ERROR, c)
+		}
+	}
+	if !user.TotpEnabled {
+		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
+	}
 	if code != "" {
 		if _, valid := service.VerifyTOTP(user.TotpSecret, code, user.TotpLastStep, time.Now()); !valid {
 			return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
 		}
-	} else if c := proveOwner2FA(user, password, token); c != 0 {
-		return fail(ctx, common_err.CLIENT_ERROR, c)
 	}
 	// Keyed on the enrolment the factor was checked against: a stale disable
 	// cannot turn off a 2FA enabled again since it read the row.

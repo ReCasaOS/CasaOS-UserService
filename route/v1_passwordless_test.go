@@ -263,6 +263,20 @@ func TestConfirmWithARecoveryCode(t *testing.T) {
 	c.expect(400, 10025, "POST", "/v1/users/current/recovery-codes/confirm", access, map[string]string{"recovery_code": recovery[0].(string)})
 }
 
+// A recovery code proves the owner of an account without a password only: a confirmation made
+// with one is no use once a password is set, even within its five minutes.
+func TestARecoveryCodeConfirmationEndsWithThePassword(t *testing.T) {
+	c, _, _, access, codes := passwordlessRig(t)
+	confirm := func(code string) string {
+		t.Helper()
+		id, _ := c.expect(200, 200, "POST", "/v1/users/current/recovery-codes/confirm", access, map[string]string{"recovery_code": code})["confirmation"].(string)
+		return id
+	}
+	first, second := confirm(codes[0]), confirm(codes[1])
+	c.expect(200, 200, "PUT", "/v1/users/current/password", access, map[string]string{"confirmation": first, "password": "battery staple"})
+	c.expect(400, 10023, "POST", "/v1/users/current/sessions/end", access, map[string]string{"confirmation": second})
+}
+
 func TestEverySensitiveRouteTakesAConfirmation(t *testing.T) {
 	fixed := func(path string, body map[string]string) func(*testing.T, *ownerRig) (string, map[string]string) {
 		return func(*testing.T, *ownerRig) (string, map[string]string) {
@@ -315,25 +329,26 @@ func TestEverySensitiveRouteTakesAConfirmation(t *testing.T) {
 				t.Fatalf("another account's: %d/%d", status, res.Success)
 			}
 
-			// a double click: one confirmation, two requests at once
+			// a double click: one confirmation, two requests at once; the loser is refused on the
+			// confirmation itself, not on what the winner changed
 			path, body := route.ready(t, r)
 			body["confirmation"] = confirmByPasskey(t, r.c, r.access, r.mine)
 			var wg sync.WaitGroup
 			var mu sync.Mutex
-			statuses := map[int]int{}
+			answers := map[[2]int]int{} // status, success
 			for i := 0; i < 2; i++ {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					status, _ := r.c.do(route.method, path, r.access, body)
+					status, res := r.c.do(route.method, path, r.access, body)
 					mu.Lock()
-					statuses[status]++
+					answers[[2]int{status, res.Success}]++
 					mu.Unlock()
 				}()
 			}
 			wg.Wait()
-			if statuses[200] != 1 || statuses[400] != 1 {
-				t.Fatalf("statuses: %v", statuses)
+			if answers[[2]int{200, 200}] != 1 || answers[[2]int{400, 10023}] != 1 {
+				t.Fatalf("answers: %v", answers)
 			}
 		})
 	}
