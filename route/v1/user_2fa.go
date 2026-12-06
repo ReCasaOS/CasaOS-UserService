@@ -95,6 +95,10 @@ func PostUser2FAVerify(ctx echo.Context) error {
 		if !service.MyService.User().UseRecoveryCode(user.Id, recovery) {
 			return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
 		}
+		// the code is gone: read the row again so the count in the answer is right
+		if fresh := service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id)); fresh.Id != 0 {
+			user = fresh
+		}
 	default:
 		return fail(ctx, common_err.CLIENT_ERROR, common_err.INVALID_PARAMS)
 	}
@@ -104,8 +108,9 @@ func PostUser2FAVerify(ctx echo.Context) error {
 // PostUser2FASetup stores a pending secret and returns it for the authenticator.
 // The session is not enough: the JWT middleware accepts a refresh token as an
 // access token, so a stolen token alone must not be able to enrol an
-// authenticator and lock the owner out. The password is required, as on
-// /2fa/disable, and the check draws on the same per-user budget.
+// authenticator and lock the owner out. The password or a confirmation is required, as on
+// /2fa/disable, and the check draws on the same per-user budget. A second factor is one of a
+// password: an account without one is refused first.
 func PostUser2FASetup(ctx echo.Context) error {
 	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
 	if user.Id == 0 {
@@ -114,16 +119,16 @@ func PostUser2FASetup(ctx echo.Context) error {
 	if user.TotpEnabled {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_ALREADY_ENABLED)
 	}
+	if user.Password == "" {
+		return fail(ctx, common_err.CLIENT_ERROR, common.NO_PASSWORD)
+	}
 	json := make(map[string]string)
 	ctx.Bind(&json)
-	if json["password"] == "" {
-		return fail(ctx, common_err.CLIENT_ERROR, common_err.INVALID_PARAMS)
-	}
 	if !userLimiter(user.Id).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-	if !passwordMatches(user.Password, json["password"]) {
-		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
+	if code := proveOwner2FA(user, json["password"], json["confirmation"]); code != 0 {
+		return fail(ctx, common_err.CLIENT_ERROR, code)
 	}
 	key, err := totp.Generate(totp.GenerateOpts{Issuer: "CasaOS", AccountName: user.Username})
 	if err != nil {
@@ -186,34 +191,45 @@ func PostUser2FAEnable(ctx echo.Context) error {
 	return ok(ctx, data)
 }
 
-// PostUser2FADisable turns 2FA off after a current code or the password. The other
-// sessions end with it; the answer is the one of a login, for this one to go on with.
+// proveOwner2FA is proveOwner with the answer the 2FA routes have always given a wrong
+// password: a wrong code.
+func proveOwner2FA(user model2.UserDBModel, password, token string) int {
+	if _, code := proveOwner(user, password, token); code != common_err.PWD_INVALID_OLD {
+		return code
+	}
+	return common.TWO_FA_CODE_INVALID
+}
+
+// PostUser2FADisable turns 2FA off after a current code, the password or a confirmation. The
+// other sessions end with it; the answer is the one of a login, for this one to go on with.
 func PostUser2FADisable(ctx echo.Context) error {
 	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
 	if user.Id == 0 {
 		return fail(ctx, common_err.SERVICE_ERROR, common_err.USER_NOT_EXIST)
 	}
-	if !user.TotpEnabled {
-		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
-	}
 	json := make(map[string]string)
 	ctx.Bind(&json)
-	code, password := json["code"], json["password"]
-	if (code == "") == (password == "") { // exactly one of the two
+	code, password, token := json["code"], json["password"], json["confirmation"]
+	if code != "" && password+token != "" { // exactly one of the three; proveOwner checks the other two
 		return fail(ctx, common_err.CLIENT_ERROR, common_err.INVALID_PARAMS)
 	}
 	if !userLimiter(user.Id).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-
-	var valid bool
-	if code != "" {
-		_, valid = service.VerifyTOTP(user.TotpSecret, code, user.TotpLastStep, time.Now())
-	} else {
-		valid = passwordMatches(user.Password, password)
+	// the proof before the state: of two requests carrying one confirmation, the second is
+	// refused on it, whatever the first one changed
+	if code == "" {
+		if c := proveOwner2FA(user, password, token); c != 0 {
+			return fail(ctx, common_err.CLIENT_ERROR, c)
+		}
 	}
-	if !valid {
-		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
+	if !user.TotpEnabled {
+		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
+	}
+	if code != "" {
+		if _, valid := service.VerifyTOTP(user.TotpSecret, code, user.TotpLastStep, time.Now()); !valid {
+			return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
+		}
 	}
 	// Keyed on the enrolment the factor was checked against: a stale disable
 	// cannot turn off a 2FA enabled again since it read the row.
@@ -224,8 +240,9 @@ func PostUser2FADisable(ctx echo.Context) error {
 	return goOn(ctx, user)
 }
 
-// PostUserEndSessions signs the account out everywhere else. The password is asked, as for
-// a change of it: an access token alone must not become a new session that ends the owner's.
+// PostUserEndSessions signs the account out everywhere else. The password or a confirmation is
+// asked, as for a change of it: an access token alone must not become a new session that ends
+// the owner's.
 func PostUserEndSessions(ctx echo.Context) error {
 	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
 	if user.Id == 0 {
@@ -233,14 +250,11 @@ func PostUserEndSessions(ctx echo.Context) error {
 	}
 	json := make(map[string]string)
 	ctx.Bind(&json)
-	if json["password"] == "" {
-		return fail(ctx, common_err.CLIENT_ERROR, common_err.INVALID_PARAMS)
-	}
 	if !userLimiter(user.Id).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-	if !passwordMatches(user.Password, json["password"]) {
-		return fail(ctx, common_err.CLIENT_ERROR, common_err.PWD_INVALID_OLD)
+	if _, code := proveOwner(user, json["password"], json["confirmation"]); code != 0 {
+		return fail(ctx, common_err.CLIENT_ERROR, code)
 	}
 	if err := service.MyService.User().EndSessions(user.Id); err != nil {
 		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)

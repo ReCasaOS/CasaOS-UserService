@@ -53,9 +53,9 @@ func TestPasskeyParty(t *testing.T) {
 
 func TestCeremoniesAreTakenOnce(t *testing.T) {
 	c := newCeremonies()
-	id := c.put(webauthn.SessionData{Challenge: "x"}, "nas.exemple.fr", 7)
+	id := c.put(webauthn.SessionData{Challenge: "x"}, "nas.exemple.fr", 7, 3)
 	got, ok := c.take(id)
-	if !ok || got.session.Challenge != "x" || got.rpID != "nas.exemple.fr" || got.userID != 7 {
+	if !ok || got.session.Challenge != "x" || got.rpID != "nas.exemple.fr" || got.userID != 7 || got.sessionVersion != 3 {
 		t.Fatalf("first take: %+v %v", got, ok)
 	}
 	if _, ok := c.take(id); ok {
@@ -67,7 +67,7 @@ func TestCeremoniesExpire(t *testing.T) {
 	c := newCeremonies()
 	now := time.Now()
 	c.now = func() time.Time { return now }
-	id := c.put(webauthn.SessionData{}, "a", 1)
+	id := c.put(webauthn.SessionData{}, "a", 1, 0)
 	now = now.Add(ceremonyTTL + time.Second)
 	if _, ok := c.take(id); ok {
 		t.Fatal("expired ceremony was returned")
@@ -76,9 +76,9 @@ func TestCeremoniesExpire(t *testing.T) {
 
 func TestCeremoniesAreCapped(t *testing.T) {
 	c := newCeremonies()
-	first := c.put(webauthn.SessionData{}, "a", 1)
+	first := c.put(webauthn.SessionData{}, "a", 1, 0)
 	for i := 0; i < maxCeremonies; i++ {
-		c.put(webauthn.SessionData{}, "a", 1)
+		c.put(webauthn.SessionData{}, "a", 1, 0)
 	}
 	if _, ok := c.take(first); ok {
 		t.Fatal("oldest ceremony survived the cap")
@@ -90,7 +90,7 @@ func TestCeremoniesAreCapped(t *testing.T) {
 
 func TestCeremoniesTakeIsRaceFree(t *testing.T) {
 	c := newCeremonies()
-	id := c.put(webauthn.SessionData{}, "a", 1)
+	id := c.put(webauthn.SessionData{}, "a", 1, 0)
 	var wins int32
 	var wg sync.WaitGroup
 	for i := 0; i < 100; i++ {

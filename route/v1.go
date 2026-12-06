@@ -34,6 +34,7 @@ func InitRouter() http.Handler {
 	e.POST("/v1/users/register", v1.PostUserRegister)
 	e.POST("/v1/users/login", v1.PostUserLogin)
 	e.POST("/v1/users/2fa/verify", v1.PostUser2FAVerify)
+	e.POST("/v1/users/recovery/login", v1.PostUserRecoveryLogin)
 	e.POST("/v1/users/passkeys/login/begin", v1.PostPasskeyLoginBegin)
 	e.POST("/v1/users/passkeys/login/finish", v1.PostPasskeyLoginFinish)
 	e.POST("/v1/users/refresh", v1.PostUserRefreshToken)
@@ -89,6 +90,12 @@ func InitRouter() http.Handler {
 		v1UsersGroup.POST("/current/passkeys/register/finish", v1.PostUserPasskeyFinish)
 		v1UsersGroup.PUT("/current/passkeys/:id", v1.PutUserPasskey)
 		v1UsersGroup.DELETE("/current/passkeys/:id", v1.DeleteUserPasskey)
+		// a passkey, or a recovery code of a passwordless account, in place of the password
+		v1UsersGroup.POST("/current/passkeys/confirm/begin", v1.PostUserPasskeyConfirmBegin)
+		v1UsersGroup.POST("/current/passkeys/confirm/finish", v1.PostUserPasskeyConfirmFinish)
+		v1UsersGroup.POST("/current/recovery-codes/confirm", v1.PostUserRecoveryCodeConfirm)
+		v1UsersGroup.POST("/current/passwordless", v1.PostUserPasswordless)
+		v1UsersGroup.POST("/current/recovery-codes", v1.PostUserRecoveryCodes)
 
 		// the routes that keep a body or a file read 10 MB at most
 		bodyLimit := echo_middleware.BodyLimit("10M")

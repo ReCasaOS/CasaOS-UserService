@@ -82,9 +82,9 @@ func GetUserPasskeys(ctx echo.Context) error {
 	return ok(ctx, user.passkeys)
 }
 
-// PostUserPasskeyBegin starts adding a passkey. The password is asked on top of the session, as
-// for 2FA: a stolen token alone must not plant a way back in. The check draws on the same
-// per-user budget.
+// PostUserPasskeyBegin starts adding a passkey. The password, or a confirmation, is asked on top
+// of the session, as for 2FA: a stolen token alone must not plant a way back in. The check
+// draws on the same per-user budget.
 func PostUserPasskeyBegin(ctx echo.Context) error {
 	user, found := currentWebauthnUser(ctx)
 	if !found {
@@ -92,18 +92,16 @@ func PostUserPasskeyBegin(ctx echo.Context) error {
 	}
 	body := make(map[string]string)
 	ctx.Bind(&body)
-	if body["password"] == "" {
-		return fail(ctx, common_err.CLIENT_ERROR, common_err.INVALID_PARAMS)
-	}
 	if !userLimiter(user.Id).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-	if !passwordMatches(user.Password, body["password"]) {
-		return fail(ctx, common_err.CLIENT_ERROR, common_err.PWD_INVALID_OLD)
-	}
+	// the page first: an address that cannot hold a passkey must not spend the confirmation
 	party, rpID, err := passkeyParty(ctx.Request().Header.Get("Origin"))
 	if err != nil {
 		return passkeysUnavailable(ctx, err)
+	}
+	if _, code := proveOwner(user.UserDBModel, body["password"], body["confirmation"]); code != 0 {
+		return fail(ctx, common_err.CLIENT_ERROR, code)
 	}
 	exclude := make([]protocol.CredentialDescriptor, 0, len(user.passkeys))
 	for _, p := range user.passkeys {
@@ -120,7 +118,7 @@ func PostUserPasskeyBegin(ctx echo.Context) error {
 		return passkeysUnavailable(ctx, err)
 	}
 	// options is the object the browser's PublicKeyCredential.parseCreationOptionsFromJSON takes
-	return ok(ctx, map[string]interface{}{"ceremony": registrations.put(*session, rpID, user.Id), "options": creation.Response})
+	return ok(ctx, map[string]interface{}{"ceremony": registrations.put(*session, rpID, user.Id, user.SessionVersion), "options": creation.Response})
 }
 
 // PostUserPasskeyFinish checks what the authenticator made and stores it.
@@ -145,7 +143,8 @@ func PostUserPasskeyFinish(ctx echo.Context) error {
 	if err != nil {
 		return passkeysUnavailable(ctx, err)
 	}
-	if !live || c.userID != user.Id || c.rpID != rpID {
+	// begun in sessions ended since: a passkey must not be planted from one held over the owner's clean-up
+	if !live || c.userID != user.Id || c.rpID != rpID || c.sessionVersion != user.SessionVersion {
 		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(body.Credential)
@@ -211,8 +210,8 @@ func PutUserPasskey(ctx echo.Context) error {
 	return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_NOT_FOUND)
 }
 
-// DeleteUserPasskey removes one, on the password, and ends the other sessions: a passkey that
-// was planted is a session that must not survive its removal.
+// DeleteUserPasskey removes one, on the password or a confirmation, and ends the other
+// sessions: a passkey that was planted is a session that must not survive its removal.
 func DeleteUserPasskey(ctx echo.Context) error {
 	user, found := currentWebauthnUser(ctx)
 	if !found {
@@ -221,22 +220,113 @@ func DeleteUserPasskey(ctx echo.Context) error {
 	body := make(map[string]string)
 	ctx.Bind(&body)
 	id, idOK := passkeyID(ctx)
-	if !idOK || body["password"] == "" {
+	if !idOK {
 		return fail(ctx, common_err.CLIENT_ERROR, common_err.INVALID_PARAMS)
 	}
 	if !userLimiter(user.Id).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-	if !passwordMatches(user.Password, body["password"]) {
-		return fail(ctx, common_err.CLIENT_ERROR, common_err.PWD_INVALID_OLD)
+	if _, code := proveOwner(user.UserDBModel, body["password"], body["confirmation"]); code != 0 {
+		return fail(ctx, common_err.CLIENT_ERROR, code)
 	}
-	if !service.MyService.User().DeletePasskey(user.Id, id) {
-		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_NOT_FOUND)
+	if err := service.MyService.User().DeletePasskey(user.Id, id); err != nil {
+		if errors.Is(err, service.ErrPasskeyNotFound) {
+			return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_NOT_FOUND)
+		}
+		if errors.Is(err, service.ErrLastPasskey) {
+			return fail(ctx, common_err.CLIENT_ERROR, common.LAST_PASSKEY)
+		}
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
 	}
 	if err := service.MyService.User().EndSessions(user.Id); err != nil {
 		return fail(ctx, common_err.SERVICE_ERROR, common_err.SERVICE_ERROR)
 	}
 	return goOn(ctx, user.UserDBModel)
+}
+
+// on is the account with only its passkeys of rpID: the ones a page of that domain can use.
+func (u webauthnUser) on(rpID string) webauthnUser {
+	here := webauthnUser{UserDBModel: u.UserDBModel}
+	for _, p := range u.passkeys {
+		if p.RpId == rpID {
+			here.passkeys = append(here.passkeys, p)
+		}
+	}
+	return here
+}
+
+// PostUserPasskeyConfirmBegin starts a confirmation with one of the account's passkeys of this
+// domain: what a sensitive change takes in place of the password.
+func PostUserPasskeyConfirmBegin(ctx echo.Context) error {
+	user, found := currentWebauthnUser(ctx)
+	if !found {
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.USER_NOT_EXIST)
+	}
+	party, rpID, err := passkeyParty(ctx.Request().Header.Get("Origin"))
+	if err != nil {
+		return passkeysUnavailable(ctx, err)
+	}
+	user = user.on(rpID)
+	if len(user.passkeys) == 0 {
+		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_NOT_FOUND)
+	}
+	assertion, session, err := party.BeginLogin(user, webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return passkeysUnavailable(ctx, err)
+	}
+	return ok(ctx, map[string]interface{}{"ceremony": reauths.put(*session, rpID, user.Id, user.SessionVersion), "options": assertion.Response})
+}
+
+// PostUserPasskeyConfirmFinish checks what the authenticator signed and answers a confirmation,
+// good once in the next five minutes. It draws on the per-user budget.
+func PostUserPasskeyConfirmFinish(ctx echo.Context) error {
+	user, found := currentWebauthnUser(ctx)
+	if !found {
+		return fail(ctx, common_err.SERVICE_ERROR, common_err.USER_NOT_EXIST)
+	}
+	if !userLimiter(user.Id).Allow() {
+		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
+	}
+	var body struct {
+		Ceremony   string          `json:"ceremony"`
+		Credential json.RawMessage `json:"credential"`
+	}
+	ctx.Bind(&body)
+	// taken before anything is checked: a ceremony is good for one answer
+	c, live := reauths.take(body.Ceremony)
+	party, rpID, err := passkeyParty(ctx.Request().Header.Get("Origin"))
+	if err != nil {
+		return passkeysUnavailable(ctx, err)
+	}
+	if !live || c.userID != user.Id || c.rpID != rpID {
+		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(body.Credential)
+	if err != nil {
+		return passkeyRefused(ctx, "passkey confirmation refused", err)
+	}
+	// the passkeys the ceremony allowed: the library checks the user owns every one
+	user = user.on(rpID)
+	credential, err := party.ValidateLogin(user, c.session, parsed)
+	if err != nil {
+		return passkeyRefused(ctx, "passkey confirmation refused", err)
+	}
+	var stored model2.PasskeyDBModel
+	for _, p := range user.passkeys {
+		if string(p.CredentialId) == string(credential.ID) {
+			stored = p
+		}
+	}
+	counts := []zap.Field{zap.Int("passkey", stored.Id), zap.Uint32("stored", stored.SignCount), zap.Uint32("received", credential.Authenticator.SignCount)}
+	if credential.Authenticator.CloneWarning {
+		logger.Warn("passkey confirmation refused: the signature counter did not go forward", counts...)
+		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
+	}
+	if !service.MyService.User().TouchPasskey(stored.Id, stored.SignCount, credential.Authenticator.SignCount, time.Now()) {
+		logger.Warn("passkey confirmation refused: the sign count changed since it was read, or the passkey is gone", counts...)
+		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
+	}
+	return ok(ctx, map[string]string{"confirmation": confirmations.put(user.Id, user.SessionVersion, byPasskey)})
 }
 
 // PostPasskeyLoginBegin starts a sign-in with no account named: the authenticator offers the
@@ -250,7 +340,7 @@ func PostPasskeyLoginBegin(ctx echo.Context) error {
 	if err != nil {
 		return passkeysUnavailable(ctx, err)
 	}
-	return ok(ctx, map[string]interface{}{"ceremony": logins.put(*session, rpID, 0), "options": assertion.Response})
+	return ok(ctx, map[string]interface{}{"ceremony": logins.put(*session, rpID, 0, 0), "options": assertion.Response})
 }
 
 // PostPasskeyLoginFinish signs in with what the authenticator signed. A passkey is the password
