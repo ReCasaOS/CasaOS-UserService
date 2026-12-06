@@ -232,6 +232,9 @@ func PostUserLogin(ctx echo.Context) error {
 		return ctx.JSON(common_err.CLIENT_ERROR,
 			model.Result{Success: common_err.USER_NOT_EXIST, Message: common_err.GetMsg(common_err.USER_NOT_EXIST)})
 	}
+	if user.Password == "" {
+		return fail(ctx, common_err.CLIENT_ERROR, common.NO_PASSWORD)
+	}
 	if !passwordMatches(user.Password, password) {
 		return ctx.JSON(common_err.CLIENT_ERROR,
 			model.Result{Success: common_err.USER_NOT_EXIST_OR_PWD_INVALID, Message: common_err.GetMsg(common_err.USER_NOT_EXIST_OR_PWD_INVALID)})
@@ -289,11 +292,8 @@ func issueTokens(ctx echo.Context, user model2.UserDBModel) error {
 		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
 	}
 	data := make(map[string]interface{}, 2)
-	user.Password = ""
 	data["token"] = token
-
-	// TODO:1 Database fields cannot be external
-	data["user"] = user
+	data["user"] = newSignedInUser(user)
 
 	return ctx.JSON(common_err.SUCCESS,
 		model.Result{
@@ -551,6 +551,7 @@ func PutUserDesc(ctx echo.Context) error {
 func GetUserInfo(ctx echo.Context) error {
 	id := ctx.Request().Header.Get("user_id")
 	user := service.MyService.User().GetUserInfoById(id)
+	full := service.MyService.User().GetUserAllInfoById(id) // only for the two fields: never returned
 	// the caller's own rights only; the administrator passes by role, so none are listed
 	rights, folders := []string{}, []service.Folder{}
 	if user.Role != "admin" {
@@ -563,10 +564,12 @@ func GetUserInfo(ctx echo.Context) error {
 			Message: common_err.GetMsg(common_err.SUCCESS),
 			Data: struct {
 				model2.UserDBModel
-				Rights       []string         `json:"rights"`
-				Folders      []service.Folder `json:"folders"`
-				PasskeyCount int64            `json:"passkey_count"`
-			}{user, rights, folders, service.MyService.User().PasskeyCount(user.Id)},
+				Rights            []string         `json:"rights"`
+				Folders           []service.Folder `json:"folders"`
+				PasskeyCount      int64            `json:"passkey_count"`
+				HasPassword       bool             `json:"has_password"`
+				RecoveryCodesLeft int              `json:"recovery_codes_left"`
+			}{user, rights, folders, service.MyService.User().PasskeyCount(user.Id), full.Password != "", len(full.RecoveryCodes)},
 		})
 }
 
