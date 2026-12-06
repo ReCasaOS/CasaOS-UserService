@@ -484,7 +484,7 @@ func PutUserPassword(ctx echo.Context) error {
 		if !service.MyService.User().LeavePasswordless(user.Id, hash) {
 			return fail(ctx, common_err.CLIENT_ERROR, common.HAS_PASSWORD)
 		}
-		user.Password = hash
+		user.Password, user.RecoveryCodes = hash, nil
 		return goOn(ctx, user)
 	}
 	user.Password = hash

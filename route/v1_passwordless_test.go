@@ -454,6 +454,9 @@ func TestBackToAPassword(t *testing.T) {
 	c.expect(400, 10021, "PUT", "/v1/users/current/password", access, map[string]string{"old_password": passkeyPassword, "password": "battery staple"})
 
 	data := c.expect(200, 200, "PUT", "/v1/users/current/password", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a), "password": "battery staple"})
+	if u, _ := data["user"].(map[string]interface{}); u["has_password"] != true || u["recovery_codes_left"] != float64(0) {
+		t.Fatalf("the body: %v", data["user"])
+	}
 	newAccess, _ := tokens(t, data)
 	if status, _ := refreshStatus(c, refresh); status != 401 {
 		t.Fatalf("the old refresh token: %d, want 401", status)
@@ -470,6 +473,9 @@ func TestBackToAPasswordWithARecoveryCode(t *testing.T) {
 	_, refresh := tokens(t, c.expect(200, 200, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": codes[0]}))
 	confirmation, _ := c.expect(200, 200, "POST", "/v1/users/current/recovery-codes/confirm", access, map[string]string{"recovery_code": codes[1]})["confirmation"].(string)
 	data := c.expect(200, 200, "PUT", "/v1/users/current/password", access, map[string]string{"confirmation": confirmation, "password": "battery staple"})
+	if u, _ := data["user"].(map[string]interface{}); u["has_password"] != true || u["recovery_codes_left"] != float64(0) {
+		t.Fatalf("the body: %v", data["user"])
+	}
 	newAccess, _ := tokens(t, data)
 	if status, _ := refreshStatus(c, refresh); status != 401 {
 		t.Fatalf("the old refresh token: %d, want 401", status)
