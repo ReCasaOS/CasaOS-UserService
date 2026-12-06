@@ -121,3 +121,16 @@ func TestRecoveryLoginCountsAgainstTheLoginBudget(t *testing.T) {
 	}
 	c.expect(200, 200, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": codes[1]})
 }
+
+func TestA2FARecoveryCodeSignInCountsTheCodeLeft(t *testing.T) {
+	users, c := newRig(t)
+	users.CreateUser(model2.UserDBModel{Username: "admin", Password: encryption.HashPassword(passkeyPassword), Role: "admin"})
+	access, _ := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": passkeyPassword}))
+	secret, _ := c.expect(200, 200, "POST", "/v1/users/2fa/setup", access, map[string]string{"password": passkeyPassword})["secret"].(string)
+	codes, _ := c.expect(200, 200, "POST", "/v1/users/2fa/enable", access, map[string]string{"code": codeAt(t, secret, time.Now())})["recovery_codes"].([]interface{})
+	pre, _ := c.expect(200, 10014, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": passkeyPassword})["pre_auth_token"].(string)
+	data := c.expect(200, 200, "POST", "/v1/users/2fa/verify", "", map[string]string{"pre_auth_token": pre, "recovery_code": codes[0].(string)})
+	if user, _ := data["user"].(map[string]interface{}); user["recovery_codes_left"] != float64(7) {
+		t.Fatalf("user: %v", user)
+	}
+}

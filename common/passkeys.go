@@ -18,9 +18,9 @@ var passkeyMsg = map[int]string{
 	PASSKEYS_UNAVAILABLE: "Passkeys cannot be used from this address",
 	PASSKEY_REFUSED:      "Passkey refused",
 	PASSKEY_NOT_FOUND:    "Passkey not found",
-	NO_PASSWORD:          "This account has no password",
+	NO_PASSWORD:          "This account has no password: it signs in with a passkey or a recovery code.",
 	ALREADY_PASSWORDLESS: "This account already has no password",
-	CONFIRMATION_INVALID: "Confirmation invalid",
+	CONFIRMATION_INVALID: "The confirmation has expired or was already used: confirm again.",
 	LAST_PASSKEY:         "The last passkey of a passwordless account cannot be removed",
 	HAS_PASSWORD:         "This account has a password",
 }

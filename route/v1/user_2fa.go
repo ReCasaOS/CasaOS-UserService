@@ -95,6 +95,10 @@ func PostUser2FAVerify(ctx echo.Context) error {
 		if !service.MyService.User().UseRecoveryCode(user.Id, recovery) {
 			return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
 		}
+		// the code is gone: read the row again so the count in the answer is right
+		if fresh := service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id)); fresh.Id != 0 {
+			user = fresh
+		}
 	default:
 		return fail(ctx, common_err.CLIENT_ERROR, common_err.INVALID_PARAMS)
 	}

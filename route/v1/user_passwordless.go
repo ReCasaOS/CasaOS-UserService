@@ -47,7 +47,7 @@ func PostUserRecoveryLogin(ctx echo.Context) error {
 	}
 	// the code is gone: read the row again so the count is right
 	user = service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id))
-	if user.Id == 0 {
+	if user.Id == 0 || user.Password != "" { // a password set back since the first read
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
 	}
 	signedInFrom(ctx.RealIP())
