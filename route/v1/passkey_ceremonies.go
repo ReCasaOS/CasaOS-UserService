@@ -15,10 +15,11 @@ const (
 )
 
 type ceremony struct {
-	session webauthn.SessionData
-	rpID    string
-	userID  int
-	expires time.Time
+	session        webauthn.SessionData
+	rpID           string
+	userID         int
+	sessionVersion int64 // the account's at the start; a registration is finished in the same sessions
+	expires        time.Time
 }
 
 // ceremonies keeps pending WebAuthn challenges in memory: single use, short
@@ -37,9 +38,10 @@ func newCeremonies() *ceremonies {
 var (
 	registrations = newCeremonies()
 	logins        = newCeremonies()
+	reauths       = newCeremonies() // a signed-in owner confirming with a passkey
 )
 
-func (c *ceremonies) put(s webauthn.SessionData, rpID string, userID int) string {
+func (c *ceremonies) put(s webauthn.SessionData, rpID string, userID int, sessionVersion int64) string {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		panic(err)
@@ -58,7 +60,7 @@ func (c *ceremonies) put(s webauthn.SessionData, rpID string, userID int) string
 		delete(c.byID, c.order[0])
 		c.order = c.order[1:]
 	}
-	c.byID[id] = ceremony{session: s, rpID: rpID, userID: userID, expires: now.Add(ceremonyTTL)}
+	c.byID[id] = ceremony{session: s, rpID: rpID, userID: userID, sessionVersion: sessionVersion, expires: now.Add(ceremonyTTL)}
 	c.order = append(c.order, id)
 	return id
 }

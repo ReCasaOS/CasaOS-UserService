@@ -73,9 +73,16 @@ type UserService interface {
 	AddPasskey(p model.PasskeyDBModel) error
 	PasskeyByCredential(rpID string, credentialID []byte) (model.PasskeyDBModel, bool)
 	RenamePasskey(userID, id int, name string) bool
-	DeletePasskey(userID, id int) bool
+	// DeletePasskey: ErrPasskeyNotFound, or ErrLastPasskey for the only way in of a passwordless account
+	DeletePasskey(userID, id int) error
 	TouchPasskey(id int, storedCount, signCount uint32, usedAt time.Time) bool
 	PasskeyCount(userID int) int64
+
+	// Passwordless: an account whose password is "" signs in with a passkey or a recovery code.
+	// Each is one conditional statement.
+	GoPasswordless(id int, hashes []string) error // ErrAlreadyPasswordless, ErrNoPasskey
+	LeavePasswordless(id int, hash string) bool
+	ReplaceRecoveryCodes(id int, hashes []string) bool
 
 	GetKeyPair() (*ecdsa.PrivateKey, *ecdsa.PublicKey)
 	IssuePreAuthToken(m model.UserDBModel) (string, error)

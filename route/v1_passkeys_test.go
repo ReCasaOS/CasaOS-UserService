@@ -50,7 +50,13 @@ func passkeyList(t *testing.T, c client, token string) []map[string]interface{} 
 // register adds a passkey made by a to the account of token and returns the stored one.
 func register(t *testing.T, c client, token string, a *authenticator, name string) map[string]interface{} {
 	t.Helper()
-	begin := c.expect(200, 200, "POST", "/v1/users/current/passkeys/register/begin", token, map[string]string{"password": passkeyPassword})
+	return registerWith(t, c, token, map[string]string{"password": passkeyPassword}, a, name)
+}
+
+// registerWith is register with proof in place of the password: a confirmation, on an account without one.
+func registerWith(t *testing.T, c client, token string, proof map[string]string, a *authenticator, name string) map[string]interface{} {
+	t.Helper()
+	begin := c.expect(200, 200, "POST", "/v1/users/current/passkeys/register/begin", token, proof)
 	options, _ := begin["options"].(map[string]interface{})
 	return c.expect(200, 200, "POST", "/v1/users/current/passkeys/register/finish", token, map[string]interface{}{
 		"ceremony": begin["ceremony"], "name": name, "credential": a.create(t, options, passkeyOrigin, passkeyHost),

@@ -232,6 +232,9 @@ func PostUserLogin(ctx echo.Context) error {
 		return ctx.JSON(common_err.CLIENT_ERROR,
 			model.Result{Success: common_err.USER_NOT_EXIST, Message: common_err.GetMsg(common_err.USER_NOT_EXIST)})
 	}
+	if user.Password == "" {
+		return fail(ctx, common_err.CLIENT_ERROR, common.NO_PASSWORD)
+	}
 	if !passwordMatches(user.Password, password) {
 		return ctx.JSON(common_err.CLIENT_ERROR,
 			model.Result{Success: common_err.USER_NOT_EXIST_OR_PWD_INVALID, Message: common_err.GetMsg(common_err.USER_NOT_EXIST_OR_PWD_INVALID)})
@@ -281,19 +284,16 @@ func newTokens(user model2.UserDBModel) (system_model.VerifyInformation, error) 
 	return system_model.VerifyInformation{AccessToken: access, RefreshToken: refresh, ExpiresAt: time.Now().Add(3 * time.Hour).Unix()}, nil
 }
 
-// issueTokens mints the access and refresh tokens and builds the login body;
-// shared by /login (2FA off) and /2fa/verify (2FA on).
+// issueTokens mints the access and refresh tokens and builds the login body; shared by every
+// sign-in (/login with 2FA off, /2fa/verify, a passkey, a recovery code) and by goOn.
 func issueTokens(ctx echo.Context, user model2.UserDBModel) error {
 	token, err := newTokens(user)
 	if err != nil {
 		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
 	}
 	data := make(map[string]interface{}, 2)
-	user.Password = ""
 	data["token"] = token
-
-	// TODO:1 Database fields cannot be external
-	data["user"] = user
+	data["user"] = newSignedInUser(user)
 
 	return ctx.JSON(common_err.SUCCESS,
 		model.Result{
@@ -460,9 +460,8 @@ func PutUserPassword(ctx echo.Context) error {
 	id := ctx.Request().Header.Get("user_id")
 	json := make(map[string]string)
 	ctx.Bind(&json)
-	oldPwd := json["old_password"]
 	pwd := json["password"]
-	if len(oldPwd) == 0 || len(pwd) == 0 {
+	if len(pwd) == 0 {
 		return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.INVALID_PARAMS, Message: common_err.GetMsg(common_err.INVALID_PARAMS)})
 	}
 	user := service.MyService.User().GetUserAllInfoById(id)
@@ -476,10 +475,19 @@ func PutUserPassword(ctx echo.Context) error {
 	if !userLimiter(-user.Id).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-	if !passwordMatches(user.Password, oldPwd) {
-		return ctx.JSON(common_err.CLIENT_ERROR, model.Result{Success: common_err.PWD_INVALID_OLD, Message: common_err.GetMsg(common_err.PWD_INVALID_OLD)})
+	// the old password, or a confirmation in its place
+	if _, code := proveOwner(user, json["old_password"], json["confirmation"]); code != 0 {
+		return fail(ctx, common_err.CLIENT_ERROR, code)
 	}
-	user.Password = encryption.HashPassword(pwd)
+	hash := encryption.HashPassword(pwd)
+	if user.Password == "" { // an account without a password gets one: its recovery codes go
+		if !service.MyService.User().LeavePasswordless(user.Id, hash) {
+			return fail(ctx, common_err.CLIENT_ERROR, common.HAS_PASSWORD)
+		}
+		user.Password, user.RecoveryCodes = hash, nil
+		return goOn(ctx, user)
+	}
+	user.Password = hash
 	if err := service.MyService.User().UpdateUserPassword(user); err != nil {
 		return ctx.JSON(common_err.SERVICE_ERROR, model.Result{Success: common_err.SERVICE_ERROR, Message: common_err.GetMsg(common_err.SERVICE_ERROR), Data: err.Error()})
 	}
@@ -551,6 +559,7 @@ func PutUserDesc(ctx echo.Context) error {
 func GetUserInfo(ctx echo.Context) error {
 	id := ctx.Request().Header.Get("user_id")
 	user := service.MyService.User().GetUserInfoById(id)
+	full := service.MyService.User().GetUserAllInfoById(id) // only for the two fields: never returned
 	// the caller's own rights only; the administrator passes by role, so none are listed
 	rights, folders := []string{}, []service.Folder{}
 	if user.Role != "admin" {
@@ -563,10 +572,12 @@ func GetUserInfo(ctx echo.Context) error {
 			Message: common_err.GetMsg(common_err.SUCCESS),
 			Data: struct {
 				model2.UserDBModel
-				Rights       []string         `json:"rights"`
-				Folders      []service.Folder `json:"folders"`
-				PasskeyCount int64            `json:"passkey_count"`
-			}{user, rights, folders, service.MyService.User().PasskeyCount(user.Id)},
+				Rights            []string         `json:"rights"`
+				Folders           []service.Folder `json:"folders"`
+				PasskeyCount      int64            `json:"passkey_count"`
+				HasPassword       bool             `json:"has_password"`
+				RecoveryCodesLeft int              `json:"recovery_codes_left"`
+			}{user, rights, folders, service.MyService.User().PasskeyCount(user.Id), full.Password != "", len(full.RecoveryCodes)},
 		})
 }
 

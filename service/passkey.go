@@ -48,10 +48,6 @@ func (u *userService) RenamePasskey(userID, id int, name string) bool {
 	return changedOne("rename passkey", u.db.Model(&model.PasskeyDBModel{}).Where("id = ? AND user_id = ?", id, userID).Update("name", name))
 }
 
-func (u *userService) DeletePasskey(userID, id int) bool {
-	return changedOne("delete passkey", u.db.Where("id = ? AND user_id = ?", id, userID).Delete(&model.PasskeyDBModel{}))
-}
-
 // TouchPasskey records a use if the stored count is still storedCount: two sign-ins that read the
 // same count cannot both win, and the count cannot go back.
 func (u *userService) TouchPasskey(id int, storedCount, signCount uint32, usedAt time.Time) bool {
