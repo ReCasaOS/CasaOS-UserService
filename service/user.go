@@ -67,6 +67,9 @@ type UserService interface {
 	DisableUserTOTP(id int, secret string) bool
 	ConsumeTOTPStep(id int, step int64) bool
 	UseRecoveryCode(id int, code string) bool
+	// UseRecoveryCodeToSignIn: when code is the last of an account without a password, fresh
+	// takes its place in the same write (renewed)
+	UseRecoveryCodeToSignIn(id int, code string, fresh []string) (used, renewed bool)
 
 	// Passkeys: each belongs to one account; a change keyed on the wrong account changes nothing
 	ListPasskeys(userID int) []model.PasskeyDBModel
@@ -362,17 +365,38 @@ func (u *userService) ConsumeTOTPStep(id int, step int64) bool {
 // ponytail: two *different* codes used in the same instant also lose one;
 // the losing code is not consumed, its owner just retries.
 func (u *userService) UseRecoveryCode(id int, code string) bool {
+	used, _ := u.useRecoveryCode(id, code, nil)
+	return used
+}
+
+// UseRecoveryCodeToSignIn is UseRecoveryCode for a sign-in with a recovery code: when code is the
+// last of an account without a password, fresh goes in its place in the same compare-and-set, so a
+// session opened with it is never left with nothing to repair the account (no passkey works on an
+// IP address). With a password the codes are a second factor: they run out as before.
+func (u *userService) UseRecoveryCodeToSignIn(id int, code string, fresh []string) (used, renewed bool) {
+	return u.useRecoveryCode(id, code, fresh)
+}
+
+func (u *userService) useRecoveryCode(id int, code string, fresh []string) (used, renewed bool) {
 	var user model.UserDBModel
 	if err := u.db.Where("id = ?", id).First(&user).Error; err != nil {
 		logger.Error("2fa: read recovery codes failed", zap.Error(err))
-		return false
+		return false, false
 	}
 	remaining, ok := ConsumeRecoveryCode(user.RecoveryCodes, code)
 	if !ok {
-		return false
+		return false, false
 	}
 	prev, _ := json.Marshal(user.RecoveryCodes)
-	return changedOne("use recovery code", u.db.Model(&model.UserDBModel{Id: id}).Select("recovery_codes").Where("recovery_codes = ?", string(prev)).Updates(&model.UserDBModel{RecoveryCodes: remaining}))
+	write := u.db.Model(&model.UserDBModel{Id: id}).Select("recovery_codes").Where("recovery_codes = ?", string(prev))
+	if renewed = len(remaining) == 0 && len(fresh) > 0 && user.Password == ""; renewed {
+		remaining = fresh
+		write = write.Where("password = ''")
+	}
+	if !changedOne("use recovery code", write.Updates(&model.UserDBModel{RecoveryCodes: remaining})) {
+		return false, false
+	}
+	return true, renewed
 }
 
 func (u *userService) ResetUserCredentials(m model.UserDBModel) (removed int64, err error) {

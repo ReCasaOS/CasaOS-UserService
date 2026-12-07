@@ -142,6 +142,48 @@ func TestReplaceRecoveryCodes(t *testing.T) {
 	}
 }
 
+func TestTheLastRecoveryCodeOfASignIn(t *testing.T) {
+	u := fileService(t)
+	hash := func(code string) string {
+		h, _ := bcrypt.GenerateFromPassword([]byte(code), bcrypt.MinCost)
+		return string(h)
+	}
+	fresh := []string{hash("cccc3333")}
+	a := u.CreateUser(model.UserDBModel{Username: "a", Password: "pw"})
+	addKey(t, u, a.Id, "c1")
+	if err := u.GoPasswordless(a.Id, []string{hash("aaaa1111"), hash("bbbb2222")}); err != nil {
+		t.Fatal(err)
+	}
+	if used, renewed := u.UseRecoveryCodeToSignIn(a.Id, "zzzz9999", fresh); used || renewed {
+		t.Fatal("a wrong code was taken")
+	}
+	if used, renewed := u.UseRecoveryCodeToSignIn(a.Id, "aaaa1111", fresh); !used || renewed {
+		t.Fatalf("not the last code: used %v, renewed %v", used, renewed)
+	}
+	if used, renewed := u.UseRecoveryCodeToSignIn(a.Id, "bbbb2222", fresh); !used || !renewed {
+		t.Fatalf("the last code: used %v, renewed %v", used, renewed)
+	}
+	if got := u.GetUserAllInfoById(itoa(a.Id)).RecoveryCodes; !reflect.DeepEqual(got, fresh) {
+		t.Fatalf("codes after the last: %v", got)
+	}
+	// anywhere else the last code runs out
+	if !u.UseRecoveryCode(a.Id, "cccc3333") || len(u.GetUserAllInfoById(itoa(a.Id)).RecoveryCodes) != 0 {
+		t.Fatal("UseRecoveryCode renewed the codes")
+	}
+
+	// a password: the codes are a second factor, they run out
+	f := u.CreateUser(model.UserDBModel{Username: "f", Password: "pw", TotpSecret: "S", TotpEnabled: true})
+	if !u.ReplaceRecoveryCodes(f.Id, []string{hash("dddd4444")}) {
+		t.Fatal("no codes for f")
+	}
+	if used, renewed := u.UseRecoveryCodeToSignIn(f.Id, "dddd4444", fresh); !used || renewed {
+		t.Fatalf("the last code of a 2FA account: used %v, renewed %v", used, renewed)
+	}
+	if got := u.GetUserAllInfoById(itoa(f.Id)).RecoveryCodes; len(got) != 0 {
+		t.Fatalf("a 2FA account's codes were renewed: %v", got)
+	}
+}
+
 func TestTheLastPasskeyOfAPasswordlessAccountStays(t *testing.T) {
 	u := fileService(t)
 	a := u.CreateUser(model.UserDBModel{Username: "a", Password: "pw"})

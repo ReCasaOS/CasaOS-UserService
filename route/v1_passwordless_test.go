@@ -92,6 +92,43 @@ func TestSignInWithARecoveryCode(t *testing.T) {
 	}
 }
 
+// The last code signs in and leaves 8 new ones, shown once: otherwise, where no passkey works (an
+// IP address), the session would have nothing left to repair the account with.
+func TestTheLastRecoveryCodeLeavesNewOnes(t *testing.T) {
+	c, users, _, _, codes := passwordlessRig(t)
+	in := func(code string) map[string]interface{} {
+		t.Helper()
+		return c.expect(200, 200, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": code})
+	}
+	_, other := tokens(t, in(codes[0]))
+	for _, code := range codes[1 : len(codes)-1] {
+		if data := in(code); data["recovery_codes"] != nil {
+			t.Fatalf("new codes before the last: %v", data)
+		}
+	}
+	data := in(codes[len(codes)-1])
+	tokens(t, data)
+	fresh := codesOf(t, data)
+	user, _ := data["user"].(map[string]interface{})
+	if len(fresh) != 8 || user["recovery_codes_left"] != float64(8) {
+		t.Fatalf("codes %v, user %v", fresh, user)
+	}
+	if _, leaked := user["recovery_codes"]; leaked {
+		t.Fatalf("the codes in the user: %v", user)
+	}
+	// a sign-in, not a clean-up: the other sessions go on
+	if status, _ := refreshStatus(c, other); status != 200 {
+		t.Fatalf("another session's refresh token: %d, want 200", status)
+	}
+	c.expect(400, 10015, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": codes[len(codes)-1]})
+	if data := in(fresh[0]); data["recovery_codes"] != nil {
+		t.Fatalf("new codes again: %v", data)
+	}
+	if left := len(users.GetUserAllInfoById("1").RecoveryCodes); left != 7 {
+		t.Fatalf("codes left: %d", left)
+	}
+}
+
 func TestARecoveryCodeNeverReplacesAPassword(t *testing.T) {
 	users, c := newRig(t)
 	users.CreateUser(model2.UserDBModel{Username: "admin", Password: encryption.HashPassword(passkeyPassword), Role: "admin"})
