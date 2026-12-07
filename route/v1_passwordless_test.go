@@ -491,15 +491,31 @@ func TestBackToAPasswordWithARecoveryCode(t *testing.T) {
 }
 
 func TestRegenerateRecoveryCodes(t *testing.T) {
-	// without a password: a confirmation
+	// without a password: a confirmation; the codes were the password, the other sessions end
 	c, _, a, access, codes := passwordlessRig(t)
-	fresh := codesOf(t, c.expect(200, 200, "POST", "/v1/users/current/recovery-codes", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)}))
-	c.expect(400, 10015, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": codes[0]})
+	_, other := tokens(t, c.expect(200, 200, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": codes[0]}))
+	data := c.expect(200, 200, "POST", "/v1/users/current/recovery-codes", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+	fresh := codesOf(t, data)
+	_, mine := tokens(t, data)
+	if status, _ := refreshStatus(c, other); status != 401 {
+		t.Fatalf("the other session's refresh token: %d, want 401", status)
+	}
+	if status, _ := refreshStatus(c, mine); status != 200 {
+		t.Fatalf("the new refresh token: %d, want 200", status)
+	}
+	c.expect(400, 10015, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": codes[1]})
 	c.expect(200, 200, "POST", "/v1/users/recovery/login", "", map[string]string{"username": "admin", "recovery_code": fresh[0]})
 
-	// with 2FA on: the password is enough
-	c, access, _, _, old := twoFARig(t)
-	fresh = codesOf(t, c.expect(200, 200, "POST", "/v1/users/current/recovery-codes", access, map[string]string{"password": passkeyPassword}))
+	// with 2FA on: the password is enough; a second factor, the sessions stay
+	c, access, refresh, _, old := twoFARig(t)
+	data = c.expect(200, 200, "POST", "/v1/users/current/recovery-codes", access, map[string]string{"password": passkeyPassword})
+	fresh = codesOf(t, data)
+	if _, given := data["token"]; given {
+		t.Fatalf("a pair for a session that goes on: %v", data)
+	}
+	if status, _ := refreshStatus(c, refresh); status != 200 {
+		t.Fatalf("the refresh token: %d, want 200", status)
+	}
 	verify := func(code string, success int) {
 		t.Helper()
 		pre, _ := c.expect(200, 10014, "POST", "/v1/users/login", "", map[string]string{"username": "admin", "password": passkeyPassword})["pre_auth_token"].(string)
@@ -568,6 +584,9 @@ var sessionEnds = []struct {
 }{
 	{"sessions/end", func(t *testing.T, c client, access string, a *authenticator) {
 		c.expect(200, 200, "POST", "/v1/users/current/sessions/end", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+	}},
+	{"recovery codes replaced", func(t *testing.T, c client, access string, a *authenticator) {
+		c.expect(200, 200, "POST", "/v1/users/current/recovery-codes", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
 	}},
 	{"a passkey deleted", func(t *testing.T, c client, access string, a *authenticator) {
 		spare := registerWith(t, c, access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)}, newAuthenticator(t), "Spare")

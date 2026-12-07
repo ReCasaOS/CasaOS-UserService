@@ -133,6 +133,7 @@ func PostUserPasswordless(ctx echo.Context) error {
 
 // PostUserRecoveryCodes replaces the recovery codes with 8 new ones, shown once. Only an account
 // that lives on them: passwordless, or with 2FA on. The proof is a confirmation or the password.
+// Without a password the other sessions end with the old codes, and this one goes on with a new pair.
 func PostUserRecoveryCodes(ctx echo.Context) error {
 	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
 	if user.Id == 0 {
@@ -156,5 +157,12 @@ func PostUserRecoveryCodes(ctx echo.Context) error {
 	if !service.MyService.User().ReplaceRecoveryCodes(user.Id, hashes) {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
 	}
-	return ok(ctx, map[string]interface{}{"recovery_codes": plain})
+	data := map[string]interface{}{"recovery_codes": plain}
+	// the pair is the row's as it is now; one that cannot be made costs this session its renewal, never the codes
+	if fresh := service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id)); fresh.Id != 0 && fresh.Password == "" {
+		if token, err := newTokens(fresh); err == nil {
+			data["token"] = token
+		}
+	}
+	return ok(ctx, data)
 }

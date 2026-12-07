@@ -115,14 +115,21 @@ func TestReplaceRecoveryCodes(t *testing.T) {
 	if !u.ReplaceRecoveryCodes(f.Id, []string{string(hf)}) || !u.UseRecoveryCode(f.Id, "wxyz5678") {
 		t.Fatal("an account with 2FA active could not get new codes")
 	}
+	if got := u.GetUserAllInfoById(itoa(f.Id)); got.SessionVersion != f.SessionVersion { // a second factor: the sessions stay
+		t.Fatalf("session_version %d, want %d", got.SessionVersion, f.SessionVersion)
+	}
 	addKey(t, u, a.Id, "c1")
 	if err := u.GoPasswordless(a.Id, eight()); err != nil {
 		t.Fatal(err)
 	}
 	// real hashes: a later UseRecoveryCode must read back what the raw statement wrote
 	h, _ := bcrypt.GenerateFromPassword([]byte("abcd1234"), bcrypt.MinCost)
+	before := u.GetUserAllInfoById(itoa(a.Id))
 	if !u.ReplaceRecoveryCodes(a.Id, []string{string(h), "other"}) {
 		t.Fatal("not replaced")
+	}
+	if got := u.GetUserAllInfoById(itoa(a.Id)); got.SessionVersion != before.SessionVersion+1 { // its password: the sessions end
+		t.Fatalf("session_version %d, want %d", got.SessionVersion, before.SessionVersion+1)
 	}
 	if got := u.GetUserAllInfoById(itoa(a.Id)); !reflect.DeepEqual(got.RecoveryCodes, []string{string(h), "other"}) {
 		t.Fatalf("codes: %v", got.RecoveryCodes)
