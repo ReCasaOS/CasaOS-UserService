@@ -30,7 +30,8 @@ func newSignedInUser(full model2.UserDBModel) signedInUser {
 
 // PostUserRecoveryLogin signs a passwordless account in with one of its recovery codes. An
 // account with a password never answers to one here: its codes are a second factor, taken
-// at /2fa/verify. Public route, on the /login budget like the passkey sign-in.
+// at /2fa/verify. Public route, on the /login budget like the passkey sign-in. The last code
+// leaves 8 new ones, in the answer beside the user, shown once.
 func PostUserRecoveryLogin(ctx echo.Context) error {
 	if !loginBudget(ctx.RealIP()).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
@@ -45,7 +46,15 @@ func PostUserRecoveryLogin(ctx echo.Context) error {
 	if !userLimiter(user.Id).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-	if !service.MyService.User().UseRecoveryCode(user.Id, json["recovery_code"]) {
+	// new codes are made only for the last code, and only once it matches: bcrypt is slow
+	var plain, fresh []string
+	if len(user.RecoveryCodes) == 1 {
+		if _, match := service.ConsumeRecoveryCode(user.RecoveryCodes, json["recovery_code"]); match {
+			plain, fresh, _ = service.NewRecoveryCodes() // none made: the code runs out as before
+		}
+	}
+	used, renewed := service.MyService.User().UseRecoveryCodeToSignIn(user.Id, json["recovery_code"], fresh)
+	if !used {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
 	}
 	// the code is gone: read the row again so the count is right
@@ -54,7 +63,15 @@ func PostUserRecoveryLogin(ctx echo.Context) error {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
 	}
 	signedInFrom(ctx.RealIP())
-	return issueTokens(ctx, user)
+	if !renewed {
+		return issueTokens(ctx, user)
+	}
+	token, err := newTokens(user)
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
+	}
+	// beside the user, never in it: the page stores the user
+	return ok(ctx, map[string]interface{}{"token": token, "user": newSignedInUser(user), "recovery_codes": plain})
 }
 
 // PostUserRecoveryCodeConfirm spends a recovery code of a passwordless account for a
@@ -133,6 +150,7 @@ func PostUserPasswordless(ctx echo.Context) error {
 
 // PostUserRecoveryCodes replaces the recovery codes with 8 new ones, shown once. Only an account
 // that lives on them: passwordless, or with 2FA on. The proof is a confirmation or the password.
+// Without a password the other sessions end with the old codes, and this one goes on with a new pair.
 func PostUserRecoveryCodes(ctx echo.Context) error {
 	user := service.MyService.User().GetUserAllInfoById(ctx.Request().Header.Get("user_id"))
 	if user.Id == 0 {
@@ -156,5 +174,12 @@ func PostUserRecoveryCodes(ctx echo.Context) error {
 	if !service.MyService.User().ReplaceRecoveryCodes(user.Id, hashes) {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_NOT_ENABLED)
 	}
-	return ok(ctx, map[string]interface{}{"recovery_codes": plain})
+	data := map[string]interface{}{"recovery_codes": plain}
+	// the pair is the row's as it is now; one that cannot be made costs this session its renewal, never the codes
+	if fresh := service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id)); fresh.Id != 0 && fresh.Password == "" {
+		if token, err := newTokens(fresh); err == nil {
+			data["token"] = token
+		}
+	}
+	return ok(ctx, data)
 }

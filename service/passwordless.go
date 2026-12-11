@@ -56,8 +56,11 @@ func (u *userService) LeavePasswordless(id int, hash string) bool {
 }
 
 // ReplaceRecoveryCodes stores new codes for an account that has no password, or whose 2FA is on.
+// Without a password the codes are its password: the sessions opened before end, as with a new
+// password. With one, they are a second factor, and the sessions stay.
 func (u *userService) ReplaceRecoveryCodes(id int, hashes []string) bool {
-	return changedOne("replace recovery codes", u.db.Exec("UPDATE o_users SET recovery_codes = ? WHERE id = ? AND (password = '' OR totp_enabled = ?)", jsonList(hashes), id, true))
+	return changedOne("replace recovery codes", u.db.Exec("UPDATE o_users SET recovery_codes = ?, session_version = session_version + (CASE WHEN password = '' THEN 1 ELSE 0 END) "+
+		"WHERE id = ? AND (password = '' OR totp_enabled = ?)", jsonList(hashes), id, true))
 }
 
 // DeletePasskey removes a passkey, unless it is the last way in of an account without a
