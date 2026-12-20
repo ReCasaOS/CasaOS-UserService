@@ -650,7 +650,10 @@ func GetUserCustomConf(ctx echo.Context) error {
 		return forbidden(ctx)
 	}
 
-	data := file.ReadFullFile(filePath)
+	data, err := os.ReadFile(filePath)
+	if err != nil && !os.IsNotExist(err) {
+		return ctx.JSON(common_err.SERVICE_ERROR, model.Result{Success: common_err.SERVICE_ERROR, Message: common_err.GetMsg(common_err.SERVICE_ERROR)})
+	}
 	if !gjson.ValidBytes(data) {
 		return ctx.JSON(common_err.SUCCESS, model.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: string(data)})
 	}
@@ -688,7 +691,7 @@ func PostUserCustomConf(ctx echo.Context) error {
 			model.Result{Success: common_err.SERVICE_ERROR, Message: common_err.GetMsg(common_err.SERVICE_ERROR)})
 	}
 
-	if err := file.WriteToPath(data, filePath, name+".json"); err != nil {
+	if err := writeCustomConfig(filepath.Join(filePath, name+".json"), data); err != nil {
 		return ctx.JSON(common_err.SERVICE_ERROR,
 			model.Result{Success: common_err.SERVICE_ERROR, Message: common_err.GetMsg(common_err.SERVICE_ERROR)})
 	}
