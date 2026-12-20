@@ -40,15 +40,15 @@ func TestCustomConfigConcurrentReplacement(t *testing.T) {
 
 func TestCustomConfigSeparateKeys(t *testing.T) {
 	dir := t.TempDir()
-	for key, data := range map[string]string{"widgets_config": "[]", "desktop": "{}", "files_config": `{"mode":"last"}`, "files_last_directory": `{"directory":"/DATA"}`} {
+	for key, data := range map[string]string{"widgets_config": "[]", "desktop": "{}", "files_config": `{"mode":"last"}`, "files_last_directory": `"/DATA"`} {
 		if err := writeCustomConfig(filepath.Join(dir, key+".json"), []byte(data)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := writeCustomConfig(filepath.Join(dir, "files_last_directory.json"), []byte(`{"directory":"/media/Pool"}`)); err != nil {
+	if err := writeCustomConfig(filepath.Join(dir, "files_last_directory.json"), []byte(`"/media/Pool"`)); err != nil {
 		t.Fatal(err)
 	}
-	for key, want := range map[string]string{"widgets_config": "[]", "desktop": "{}", "files_config": `{"mode":"last"}`, "files_last_directory": `{"directory":"/media/Pool"}`} {
+	for key, want := range map[string]string{"widgets_config": "[]", "desktop": "{}", "files_config": `{"mode":"last"}`, "files_last_directory": `"/media/Pool"`} {
 		data, err := os.ReadFile(filepath.Join(dir, key+".json"))
 		if err != nil || string(data) != want {
 			t.Fatalf("%s: %q, %v", key, data, err)
