@@ -29,7 +29,7 @@ func TestBodiesPastTheLimitAreRefused(t *testing.T) {
 	} {
 		req := httptest.NewRequest(r.method, r.path, strings.NewReader(big))
 		req.Header.Set("Content-Type", r.contentType)
-		req.Header.Set("X-Real-IP", "10.0.0.1")
+		viaGateway(req, "10.0.0.1")
 		req.Header.Set("Authorization", a.access)
 		rec := httptest.NewRecorder()
 		a.c.h.ServeHTTP(rec, req)
@@ -54,7 +54,7 @@ func TestBodiesPastTheLimitWithoutALengthAreRefused(t *testing.T) {
 		req := httptest.NewRequest(r.method, r.path, io.NopCloser(strings.NewReader(big)))
 		req.ContentLength = -1
 		req.Header.Set("Content-Type", r.contentType)
-		req.Header.Set("X-Real-IP", "10.0.0.1")
+		viaGateway(req, "10.0.0.1")
 		req.Header.Set("Authorization", a.access)
 		rec := httptest.NewRecorder()
 		a.c.h.ServeHTTP(rec, req)

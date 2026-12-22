@@ -75,7 +75,7 @@ func TestPutCurrentIgnoresFieldsOfTheRowItDoesNotOwn(t *testing.T) {
 
 func (a accounts) get(path, token string) (int, string) {
 	req := httptest.NewRequest("GET", path, nil)
-	req.Header.Set("X-Real-IP", "10.0.0.1")
+	viaGateway(req, "10.0.0.1")
 	req.Header.Set("Authorization", token)
 	rec := httptest.NewRecorder()
 	a.c.h.ServeHTTP(rec, req)
@@ -343,7 +343,7 @@ func (a accounts) upload(path, token, name string, content []byte) (int, string)
 	w.Close()
 	req := httptest.NewRequest("POST", path, &buf)
 	req.Header.Set("Content-Type", w.FormDataContentType())
-	req.Header.Set("X-Real-IP", "10.0.0.1")
+	viaGateway(req, "10.0.0.1")
 	req.Header.Set("Authorization", token)
 	rec := httptest.NewRecorder()
 	a.c.h.ServeHTTP(rec, req)

@@ -75,7 +75,7 @@ func (c client) send(method, path, token string, body interface{}) (int, []byte)
 	}
 	req := httptest.NewRequest(method, path, &buf)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Real-IP", cmp.Or(c.ip, "10.0.0.1"))
+	viaGateway(req, cmp.Or(c.ip, "10.0.0.1"))
 	if c.origin != "" {
 		req.Header.Set("Origin", c.origin)
 	}

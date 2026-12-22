@@ -9,7 +9,7 @@ require (
 	github.com/getkin/kin-openapi v0.149.0
 	github.com/glebarez/sqlite v1.8.0
 	github.com/labstack/echo-jwt/v4 v4.4.0
-	github.com/labstack/echo/v4 v4.16.1
+	github.com/labstack/echo/v4 v4.16.3
 	github.com/mattn/go-isatty v0.0.22
 	github.com/pquerna/otp v1.5.0
 	github.com/satori/go.uuid v1.2.0

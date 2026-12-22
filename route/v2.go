@@ -50,6 +50,7 @@ func InitV2Router() http.Handler {
 	UserService := v2.NewUserService()
 
 	e := echo.New()
+	e.IPExtractor = clientIP
 
 	e.Use((echo_middleware.CORSWithConfig(echo_middleware.CORSConfig{
 		AllowOrigins:     []string{"*"},

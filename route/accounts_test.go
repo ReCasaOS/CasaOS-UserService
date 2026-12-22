@@ -280,7 +280,7 @@ func TestOnlyTheAdminChangesTheLoginStyle(t *testing.T) {
 func (c client) raw(method, path, token string) (string, int) {
 	c.t.Helper()
 	req := httptest.NewRequest(method, path, nil)
-	req.Header.Set("X-Real-IP", c.ip)
+	viaGateway(req, c.ip)
 	req.Header.Set("Authorization", token)
 	rec := httptest.NewRecorder()
 	c.h.ServeHTTP(rec, req)
@@ -387,7 +387,7 @@ func TestTheCounterStartsPastTheAccountsAlreadyThere(t *testing.T) {
 func (a accounts) list(t *testing.T) []map[string]interface{} {
 	t.Helper()
 	req := httptest.NewRequest("GET", "/v1/users", nil)
-	req.Header.Set("X-Real-IP", "10.0.0.1")
+	viaGateway(req, "10.0.0.1")
 	req.Header.Set("Authorization", a.access)
 	rec := httptest.NewRecorder()
 	a.c.h.ServeHTTP(rec, req)
