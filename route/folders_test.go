@@ -17,7 +17,7 @@ func (a accounts) foldersReply(t *testing.T, id int) []folder {
 	t.Helper()
 	in, secret := a.internal()
 	req := httptest.NewRequest("GET", "/v1/users/role/"+strconv.Itoa(id), nil)
-	req.Header.Set("X-Real-IP", in.ip)
+	viaGateway(req, in.ip)
 	req.Header.Set("Authorization", secret)
 	rec := httptest.NewRecorder()
 	in.h.ServeHTTP(rec, req)
