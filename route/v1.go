@@ -110,6 +110,8 @@ func InitRouter() http.Handler {
 		v1UsersGroup.DELETE("/current/image", v1.DeleteUserImage)
 
 		v1UsersGroup.PUT("/login-style", v1.PutLoginStyle, v1.RequireAdmin) // the login page of the whole box
+		// whether every session the box opens ends with the browser
+		v1UsersGroup.PUT("/session-ends-with-browser", v1.PutSessionEndsWithBrowser, v1.RequireAdmin)
 
 		v1UsersGroup.PUT("/avatar", v1.PutUserAvatar, bodyLimit)
 		v1UsersGroup.GET("/avatar", v1.GetUserAvatar)
