@@ -353,8 +353,11 @@ func PostPasskeyLoginFinish(ctx echo.Context) error {
 	var body struct {
 		Ceremony   string          `json:"ceremony"`
 		Credential json.RawMessage `json:"credential"`
+		signInChoice
 	}
-	ctx.Bind(&body)
+	if err := ctx.Bind(&body); err != nil {
+		return invalidParams(ctx)
+	}
 	// taken before anything is checked: a ceremony is good for one answer
 	c, live := logins.take(body.Ceremony)
 	party, rpID, err := passkeyParty(ctx.Request().Header.Get("Origin"))
@@ -397,5 +400,5 @@ func PostPasskeyLoginFinish(ctx echo.Context) error {
 		return fail(ctx, common_err.CLIENT_ERROR, common.PASSKEY_REFUSED)
 	}
 	signedInFrom(ctx.RealIP())
-	return issueTokens(ctx, account.(webauthnUser).UserDBModel)
+	return issueTokens(ctx, account.(webauthnUser).UserDBModel, body.kept())
 }

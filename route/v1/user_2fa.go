@@ -66,10 +66,17 @@ func ok(ctx echo.Context, data interface{}) error {
 // budget and the token's five minutes. A global budget here would only let
 // anyone starve /login with garbage.
 func PostUser2FAVerify(ctx echo.Context) error {
-	json := make(map[string]string)
-	ctx.Bind(&json)
+	var body struct {
+		PreAuthToken string `json:"pre_auth_token"`
+		Code         string `json:"code"`
+		RecoveryCode string `json:"recovery_code"`
+		signInChoice
+	}
+	if err := ctx.Bind(&body); err != nil {
+		return invalidParams(ctx)
+	}
 
-	claims, err := service.MyService.User().ParsePreAuthToken(json["pre_auth_token"])
+	claims, err := service.MyService.User().ParsePreAuthToken(body.PreAuthToken)
 	if err != nil {
 		// 400, not 401: the dashboard treats every 401 as an expired session.
 		return fail(ctx, common_err.CLIENT_ERROR, common_err.VERIFICATION_FAILURE)
@@ -82,7 +89,7 @@ func PostUser2FAVerify(ctx echo.Context) error {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
 
-	code, recovery := json["code"], json["recovery_code"]
+	code, recovery := body.Code, body.RecoveryCode
 	switch {
 	case code != "" && recovery == "":
 		// VerifyTOTP checks the step against the row as read; ConsumeTOTPStep
@@ -102,7 +109,7 @@ func PostUser2FAVerify(ctx echo.Context) error {
 	default:
 		return fail(ctx, common_err.CLIENT_ERROR, common_err.INVALID_PARAMS)
 	}
-	return issueTokens(ctx, user)
+	return issueTokens(ctx, user, body.kept())
 }
 
 // PostUser2FASetup stores a pending secret and returns it for the authenticator.
@@ -185,7 +192,7 @@ func PostUser2FAEnable(ctx echo.Context) error {
 	// 2FA is on and these codes are shown once: a pair that cannot be made costs this
 	// session its renewal, never the codes.
 	user.SessionVersion++ // see goOn
-	if token, err := newTokens(user); err == nil {
+	if token, err := newTokens(user, sessionKept(ctx)); err == nil {
 		data["token"] = token
 	}
 	return ok(ctx, data)
@@ -268,5 +275,5 @@ func PostUserEndSessions(ctx echo.Context) error {
 // pair made here is already ended and the refresh refuses it.
 func goOn(ctx echo.Context, user model2.UserDBModel) error {
 	user.SessionVersion++
-	return issueTokens(ctx, user)
+	return issueTokens(ctx, user, sessionKept(ctx))
 }

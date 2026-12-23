@@ -213,12 +213,15 @@ func PostUserLogin(ctx echo.Context) error {
 			})
 	}
 
-	json := make(map[string]string)
-	ctx.Bind(&json)
-
-	username := json["username"]
-
-	password := json["password"]
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		signInChoice
+	}
+	if err := ctx.Bind(&body); err != nil {
+		return invalidParams(ctx)
+	}
+	username, password := body.Username, body.Password
 	// check params is empty
 	if len(username) == 0 || len(password) == 0 {
 		return ctx.JSON(common_err.CLIENT_ERROR,
@@ -266,18 +269,17 @@ func PostUserLogin(ctx echo.Context) error {
 			})
 	}
 
-	return issueTokens(ctx, user)
+	return issueTokens(ctx, user, body.kept())
 }
 
 // newTokens is the pair of a session of user: an access token, three hours, and the refresh
-// token of the session the row is at.
-func newTokens(user model2.UserDBModel) (system_model.VerifyInformation, error) {
-	privateKey, _ := service.MyService.User().GetKeyPair()
-	access, err := jwt.GetAccessToken(user.Username, privateKey, user.Id)
+// token of the session the row is at, kept or not.
+func newTokens(user model2.UserDBModel, kept bool) (system_model.VerifyInformation, error) {
+	access, err := service.MyService.User().AccessToken(user, kept)
 	if err != nil {
 		return system_model.VerifyInformation{}, err
 	}
-	refresh, err := service.MyService.User().RefreshToken(user)
+	refresh, err := service.MyService.User().RefreshToken(user, kept)
 	if err != nil {
 		return system_model.VerifyInformation{}, err
 	}
@@ -286,8 +288,8 @@ func newTokens(user model2.UserDBModel) (system_model.VerifyInformation, error) 
 
 // issueTokens mints the access and refresh tokens and builds the login body; shared by every
 // sign-in (/login with 2FA off, /2fa/verify, a passkey, a recovery code) and by goOn.
-func issueTokens(ctx echo.Context, user model2.UserDBModel) error {
-	token, err := newTokens(user)
+func issueTokens(ctx echo.Context, user model2.UserDBModel, kept bool) error {
+	token, err := newTokens(user, kept)
 	if err != nil {
 		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
 	}
@@ -933,7 +935,9 @@ func PostUserRefreshToken(ctx echo.Context) error {
 		return ctx.JSON(http.StatusUnauthorized, model.Result{Success: common_err.VERIFICATION_FAILURE, Message: common_err.GetMsg(common_err.VERIFICATION_FAILURE)})
 	}
 
-	verifyInfo, err := newTokens(user)
+	// the kind of the session is the token's, whatever the body says: a refresh never keeps a
+	// session that was not kept
+	verifyInfo, err := newTokens(user, service.Kept(claims))
 	if err != nil {
 		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
 	}
@@ -981,6 +985,8 @@ func GetUserStatus(ctx echo.Context) error {
 	data["gpus"] = gpuCount
 	// which login page to show: the login page asks before anybody signs in
 	data["login_style"] = LoginStyle()
+	// whether the login page offers to keep the session
+	data["session_ends_with_browser"] = SessionEndsWithBrowser()
 	return ctx.JSON(common_err.SUCCESS,
 		model.Result{
 			Success: common_err.SUCCESS,

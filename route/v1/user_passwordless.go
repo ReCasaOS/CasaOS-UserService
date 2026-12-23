@@ -36,11 +36,17 @@ func PostUserRecoveryLogin(ctx echo.Context) error {
 	if !loginBudget(ctx.RealIP()).Allow() {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
-	json := make(map[string]string)
-	ctx.Bind(&json)
+	var body struct {
+		Username     string `json:"username"`
+		RecoveryCode string `json:"recovery_code"`
+		signInChoice
+	}
+	if err := ctx.Bind(&body); err != nil {
+		return invalidParams(ctx)
+	}
 
-	user := service.MyService.User().GetUserAllInfoByName(json["username"])
-	if user.Id == 0 || user.Password != "" || json["recovery_code"] == "" {
+	user := service.MyService.User().GetUserAllInfoByName(body.Username)
+	if user.Id == 0 || user.Password != "" || body.RecoveryCode == "" {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
 	}
 	if !userLimiter(user.Id).Allow() {
@@ -49,11 +55,11 @@ func PostUserRecoveryLogin(ctx echo.Context) error {
 	// new codes are made only for the last code, and only once it matches: bcrypt is slow
 	var plain, fresh []string
 	if len(user.RecoveryCodes) == 1 {
-		if _, match := service.ConsumeRecoveryCode(user.RecoveryCodes, json["recovery_code"]); match {
+		if _, match := service.ConsumeRecoveryCode(user.RecoveryCodes, body.RecoveryCode); match {
 			plain, fresh, _ = service.NewRecoveryCodes() // none made: the code runs out as before
 		}
 	}
-	used, renewed := service.MyService.User().UseRecoveryCodeToSignIn(user.Id, json["recovery_code"], fresh)
+	used, renewed := service.MyService.User().UseRecoveryCodeToSignIn(user.Id, body.RecoveryCode, fresh)
 	if !used {
 		return fail(ctx, common_err.CLIENT_ERROR, common.TWO_FA_CODE_INVALID)
 	}
@@ -64,9 +70,9 @@ func PostUserRecoveryLogin(ctx echo.Context) error {
 	}
 	signedInFrom(ctx.RealIP())
 	if !renewed {
-		return issueTokens(ctx, user)
+		return issueTokens(ctx, user, body.kept())
 	}
-	token, err := newTokens(user)
+	token, err := newTokens(user, body.kept())
 	if err != nil {
 		return ctx.JSON(http.StatusInternalServerError, model.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
 	}
@@ -142,7 +148,7 @@ func PostUserPasswordless(ctx echo.Context) error {
 	data := map[string]interface{}{"recovery_codes": plain}
 	// the codes are shown once: a pair that cannot be made costs this session its renewal, never them
 	user.SessionVersion++ // see goOn
-	if token, err := newTokens(user); err == nil {
+	if token, err := newTokens(user, sessionKept(ctx)); err == nil {
 		data["token"] = token
 	}
 	return ok(ctx, data)
@@ -177,7 +183,7 @@ func PostUserRecoveryCodes(ctx echo.Context) error {
 	data := map[string]interface{}{"recovery_codes": plain}
 	// the pair is the row's as it is now; one that cannot be made costs this session its renewal, never the codes
 	if fresh := service.MyService.User().GetUserAllInfoById(strconv.Itoa(user.Id)); fresh.Id != 0 && fresh.Password == "" {
-		if token, err := newTokens(fresh); err == nil {
+		if token, err := newTokens(fresh, sessionKept(ctx)); err == nil {
 			data["token"] = token
 		}
 	}

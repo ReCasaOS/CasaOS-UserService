@@ -40,8 +40,10 @@ type UserService interface {
 	UpdateUserPassword(m model.UserDBModel) error
 	// EndSessions refuses every refresh token made before it
 	EndSessions(id int) error
-	// RefreshToken makes a refresh token of the session the row is at; SessionOf reads it back
-	RefreshToken(m model.UserDBModel) (string, error)
+	// AccessToken and RefreshToken make the pair of the session the row is at; SessionOf and
+	// Kept read a refresh token back. A session that is not kept ends with the browser.
+	AccessToken(m model.UserDBModel, kept bool) (string, error)
+	RefreshToken(m model.UserDBModel, kept bool) (string, error)
 	GetUserInfoById(id string) (m model.UserDBModel)
 	FindUserRole(id string) (m model.UserDBModel, err error)
 	GetUserAllInfoById(id string) (m model.UserDBModel)
@@ -423,18 +425,51 @@ func (u *userService) UpdateUserPassword(m model.UserDBModel) error {
 	}).Error
 }
 
+// The lives of a refresh token: a kept session's, and the one of a session that ends with the
+// browser, 12 hours past its last use since each refresh hands back a new one.
+const (
+	KeptLife    = 7 * 24 * time.Hour
+	BrowserLife = 12 * time.Hour
+
+	// browserSession is the subject of the tokens of a session that is not kept: Common's
+	// claims have no field of their own for it, and a token without it is a kept one.
+	browserSession = "browser"
+)
+
+// AccessToken is Common's GetAccessToken, with the kind of the session in it, so a pair handed
+// back inside the session is of the same kind.
+func (u *userService) AccessToken(m model.UserDBModel, kept bool) (string, error) {
+	return u.sign(m, jwt.AccessIssuer, 3*time.Hour, "", kept)
+}
+
 // RefreshToken is Common's GetRefreshToken, with the session of the row in the token's ID (jti):
 // Common's claims have no field of their own for it, and every service reads them.
-func (u *userService) RefreshToken(m model.UserDBModel) (string, error) {
+func (u *userService) RefreshToken(m model.UserDBModel, kept bool) (string, error) {
+	life := KeptLife
+	if !kept {
+		life = BrowserLife
+	}
+	return u.sign(m, "refresh", life, strconv.FormatInt(m.SessionVersion, 10), kept)
+}
+
+func (u *userService) sign(m model.UserDBModel, issuer string, life time.Duration, id string, kept bool) (string, error) {
 	now := time.Now()
 	claims := jwt.Claims{Username: m.Username, ID: m.Id, RegisteredClaims: gojwt.RegisteredClaims{
-		ExpiresAt: gojwt.NewNumericDate(now.Add(7 * 24 * time.Hour)),
+		ExpiresAt: gojwt.NewNumericDate(now.Add(life)),
 		IssuedAt:  gojwt.NewNumericDate(now),
 		NotBefore: gojwt.NewNumericDate(now),
-		Issuer:    "refresh",
-		ID:        strconv.FormatInt(m.SessionVersion, 10),
+		Issuer:    issuer,
+		ID:        id,
 	}}
+	if !kept {
+		claims.Subject = browserSession
+	}
 	return gojwt.NewWithClaims(gojwt.SigningMethodES256, claims).SignedString(u.privateKey)
+}
+
+// Kept is whether a token is of a kept session. A token made before the choice is.
+func Kept(claims *jwt.Claims) bool {
+	return claims.Subject != browserSession
 }
 
 // SessionOf is the session a refresh token belongs to. A token made before sessions were
