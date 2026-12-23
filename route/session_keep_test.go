@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"strconv"
 	"testing"
@@ -135,11 +136,16 @@ func TestAFormSignInStillWorks(t *testing.T) {
 
 // A setting that cannot be read is on: a box that cannot say opens no kept session.
 func TestASettingThatCannotBeReadIsOn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows says a path under a file is not there")
+	}
 	c := keepRig(t)
-	// a folder where the file is: it exists, and cannot be read as a file
-	if err := os.Mkdir(filepath.Join(config.AppInfo.UserDataPath, "session-ends-with-browser"), 0o755); err != nil {
+	// the folder of the setting is a file: looking at the setting fails with ENOTDIR
+	file := filepath.Join(t.TempDir(), "not-a-folder")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	config.AppInfo.UserDataPath = file
 	_, refresh := signIn(t, c, true)
 	wantLifetime(t, "a sign-in", refresh, browser)
 }
