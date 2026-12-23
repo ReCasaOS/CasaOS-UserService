@@ -292,3 +292,24 @@ func TestTheBoxSettingOverridesRemember(t *testing.T) {
 	_, refresh = signIn(t, c, nil)
 	wantLifetime(t, "a sign-in once it is off", refresh, kept)
 }
+
+// The pairs a passkey, going passwordless and new recovery codes hand back keep the session's kind too.
+func TestThePasskeyAndRecoveryPairsKeepTheSessionsKind(t *testing.T) {
+	c, _, _ := passkeyRig(t)
+	access, _ := tokens(t, c.expect(200, 200, "POST", "/v1/users/login", "", map[string]interface{}{"username": "admin", "password": passkeyPassword, "remember": false}))
+
+	gone := register(t, c, access, newAuthenticator(t), "Old phone")
+	data := c.expect(200, 200, "DELETE", "/v1/users/current/passkeys/"+itoa(gone["id"]), access, map[string]string{"password": passkeyPassword})
+	access, refresh := tokens(t, data)
+	wantLifetime(t, "after a passkey was removed", refresh, browser)
+
+	a := newAuthenticator(t)
+	register(t, c, access, a, "Phone")
+	data = c.expect(200, 200, "POST", "/v1/users/current/passwordless", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+	access, refresh = tokens(t, data)
+	wantLifetime(t, "after going passwordless", refresh, browser)
+
+	data = c.expect(200, 200, "POST", "/v1/users/current/recovery-codes", access, map[string]string{"confirmation": confirmByPasskey(t, c, access, a)})
+	_, refresh = tokens(t, data)
+	wantLifetime(t, "after new recovery codes", refresh, browser)
+}
