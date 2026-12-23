@@ -67,10 +67,10 @@ func ok(ctx echo.Context, data interface{}) error {
 // anyone starve /login with garbage.
 func PostUser2FAVerify(ctx echo.Context) error {
 	var body struct {
-		PreAuthToken string `json:"pre_auth_token"`
-		Code         string `json:"code"`
-		RecoveryCode string `json:"recovery_code"`
-		signInChoice
+		PreAuthToken string `json:"pre_auth_token" form:"pre_auth_token"`
+		Code         string `json:"code" form:"code"`
+		RecoveryCode string `json:"recovery_code" form:"recovery_code"`
+		SignInChoice
 	}
 	if err := ctx.Bind(&body); err != nil {
 		return invalidParams(ctx)

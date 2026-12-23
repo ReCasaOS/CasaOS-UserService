@@ -214,9 +214,9 @@ func PostUserLogin(ctx echo.Context) error {
 	}
 
 	var body struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		signInChoice
+		Username string `json:"username" form:"username"`
+		Password string `json:"password" form:"password"`
+		SignInChoice
 	}
 	if err := ctx.Bind(&body); err != nil {
 		return invalidParams(ctx)

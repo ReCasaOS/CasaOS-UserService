@@ -37,9 +37,9 @@ func PostUserRecoveryLogin(ctx echo.Context) error {
 		return fail(ctx, common_err.TOO_MANY_REQUEST, common_err.TOO_MANY_LOGIN_REQUESTS)
 	}
 	var body struct {
-		Username     string `json:"username"`
-		RecoveryCode string `json:"recovery_code"`
-		signInChoice
+		Username     string `json:"username" form:"username"`
+		RecoveryCode string `json:"recovery_code" form:"recovery_code"`
+		SignInChoice
 	}
 	if err := ctx.Bind(&body); err != nil {
 		return invalidParams(ctx)

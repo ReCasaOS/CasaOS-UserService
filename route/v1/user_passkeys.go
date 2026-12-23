@@ -353,7 +353,7 @@ func PostPasskeyLoginFinish(ctx echo.Context) error {
 	var body struct {
 		Ceremony   string          `json:"ceremony"`
 		Credential json.RawMessage `json:"credential"`
-		signInChoice
+		SignInChoice
 	}
 	if err := ctx.Bind(&body); err != nil {
 		return invalidParams(ctx)

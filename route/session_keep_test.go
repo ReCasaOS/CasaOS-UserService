@@ -1,7 +1,13 @@
 package route_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"strconv"
 	"testing"
 	"time"
@@ -104,9 +110,43 @@ func TestASessionThatIsNotKeptStillEndsWithThePassword(t *testing.T) {
 	}
 }
 
+// A form body signs in as it always did, and chooses too.
+func TestAFormSignInStillWorks(t *testing.T) {
+	c := keepRig(t)
+	for remember, want := range map[string]time.Duration{"": kept, "true": kept, "false": browser} {
+		form := url.Values{"username": {"owner"}, "password": {"correct horse"}}
+		if remember != "" {
+			form.Set("remember", remember)
+		}
+		req := httptest.NewRequest("POST", "/v1/users/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		viaGateway(req, "10.0.0.1")
+		rec := httptest.NewRecorder()
+		c.h.ServeHTTP(rec, req)
+		var res result
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		if rec.Code != http.StatusOK || res.Success != 200 {
+			t.Fatalf("a form sign-in (remember %q): %d %s", remember, rec.Code, rec.Body)
+		}
+		_, refresh := tokens(t, res.Data)
+		wantLifetime(t, "a form sign-in with remember "+remember, refresh, want)
+	}
+}
+
+// A setting that cannot be read is on: a box that cannot say opens no kept session.
+func TestASettingThatCannotBeReadIsOn(t *testing.T) {
+	c := keepRig(t)
+	// a folder where the file is: it exists, and cannot be read as a file
+	if err := os.Mkdir(filepath.Join(config.AppInfo.UserDataPath, "session-ends-with-browser"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, refresh := signIn(t, c, true)
+	wantLifetime(t, "a sign-in", refresh, browser)
+}
+
 func TestRememberIsABoolean(t *testing.T) {
 	c := keepRig(t)
-	for _, bad := range []interface{}{"false", 0, "no"} {
+	for _, bad := range []interface{}{"false", 0, "no", nil} {
 		c.expect(400, 4000, "POST", "/v1/users/login", "", map[string]interface{}{"username": "owner", "password": "correct horse", "remember": bad})
 	}
 }
