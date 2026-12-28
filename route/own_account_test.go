@@ -3,6 +3,7 @@ package route_test
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/png"
 	"mime/multipart"
@@ -372,5 +373,43 @@ func TestUploadedImageStaysInOwnFolder(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(own, "wall.png")); err != nil {
 		t.Fatalf("the upload of a normal name: %v", err)
+	}
+}
+
+func TestFilesCustomConfigAccountRoundTrip(t *testing.T) {
+	a := newAccounts(t)
+	id, access, _ := a.createUser(t, "marie")
+	_, other, _ := a.createUser(t, "anna")
+	const base = "/v1/users/current/custom/"
+	a.c.expect(200, 200, "POST", base+"widgets_config", access, map[string]string{"widget": "visible"})
+	a.c.expect(200, 200, "POST", base+"desktop", access, map[string]string{"layout": "wide"})
+	a.c.expect(200, 200, "POST", base+"files_config", other, map[string]string{"mode": "default"})
+	a.c.expect(200, 200, "POST", base+"files_config", access, map[string]string{"mode": "custom", "directory": "/media/Pool", "future": "keep"})
+	a.c.expect(200, 200, "POST", base+"files_last_directory", access, "/DATA/Documents")
+	// The same account from a fresh login, independent of the first token.
+	fresh, _ := tokens(t, a.c.expect(200, 200, "POST", "/v1/users/login", "", map[string]string{"username": "marie", "password": "a long enough one"}))
+	got := a.c.expect(200, 200, "GET", base+"files_config", fresh, nil)
+	if got["directory"] != "/media/Pool" || got["future"] != "keep" {
+		t.Fatalf("Files preferences: %v", got)
+	}
+	if got := a.c.expect(200, 200, "GET", base+"files_config", other, nil); got["mode"] != "default" {
+		t.Fatalf("other account: %v", got)
+	}
+	if got := a.c.expect(200, 200, "GET", base+"widgets_config", fresh, nil); got["widget"] != "visible" {
+		t.Fatalf("widget configuration: %v", got)
+	}
+	status, raw := a.c.send("GET", base+"files_last_directory", fresh, nil)
+	var last struct {
+		Success int    `json:"success"`
+		Data    string `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &last); err != nil || status != 200 || last.Success != 200 || last.Data != "/DATA/Documents" {
+		t.Fatalf("last directory: %s, %v", raw, err)
+	}
+	if got := a.c.expect(200, 200, "GET", base+"desktop", fresh, nil); got["layout"] != "wide" {
+		t.Fatalf("desktop configuration: %v", got)
+	}
+	if data, err := os.ReadFile(filepath.Join(ownFolder(t, id), "files_config.json")); err != nil || !bytes.Contains(data, []byte("/media/Pool")) {
+		t.Fatalf("persisted file: %s, %v", data, err)
 	}
 }
